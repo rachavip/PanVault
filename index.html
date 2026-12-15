@@ -43,6 +43,26 @@ body{
 .btn:hover{border-color:var(--brand);color:var(--brand)}
 .btn.primary{background:var(--brand);border-color:var(--brand);color:#fff}
 .btn.primary:hover{background:#2843ad;color:#fff}
+/* 版本徽标（学 DockerBuddy：标题旁，等宽字体，蓝底圆角） */
+.ver-tag{
+  font-family:Consolas,Menlo,"Cascadia Mono",monospace;font-weight:700;font-size:12px;
+  color:var(--brand);background:var(--brand-soft);border:1px solid #c9d4f5;
+  border-radius:6px;padding:2px 9px;flex:none;letter-spacing:.3px;
+}
+/* GitHub 已有新版：徽标转绿（学 DockerBuddy 的 has-update 态） */
+.ver-tag.has-update{
+  background:linear-gradient(180deg,#34d17c,#16a34a);border-color:#7fe6ae;color:#fff;
+  box-shadow:0 2px 6px rgba(22,163,74,.4);
+}
+/* GitHub 链接按钮（学 DockerBuddy：橙红胶囊，右上角醒目） */
+.gh-link{
+  display:inline-flex;align-items:center;gap:6px;color:#fff;font-size:13.5px;font-weight:700;
+  text-decoration:none;background:linear-gradient(180deg,#ff8a4c,#f4511e);
+  border:1px solid #ffb28a;border-radius:8px;padding:8px 15px;
+  box-shadow:0 2px 6px rgba(244,81,30,.35);transition:filter .15s;
+}
+.gh-link:hover{filter:brightness(1.08)}
+.gh-link svg{flex:none}
 /* ---------- 筛选区 ---------- */
 .panel{
   padding:16px 24px;background:#fff;border-bottom:1px solid var(--line);
@@ -191,9 +211,14 @@ tr.isnew:hover{background:#fff8ee}
   <div class="brand">
     <span class="dot" id="dot"></span>
     <h1>资源仓库</h1>
+    <span class="ver-tag" id="verTag" title="当前版本">v—</span>
   </div>
   <div class="stat" id="statTop"></div>
   <div class="right">
+    <a class="gh-link" id="ghLink" href="https://github.com/rachavip/panshare" target="_blank" rel="noopener noreferrer" title="GitHub 项目主页 · 查看版本与更新">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.73.5.5 5.73.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.23-1.28-5.23-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11 11 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.12 3.05.74.81 1.18 1.84 1.18 3.1 0 4.42-2.69 5.39-5.25 5.68.41.36.78 1.06.78 2.14 0 1.55-.01 2.8-.01 3.18 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.73 18.27.5 12 .5z"/></svg>
+      <span>GitHub</span>
+    </a>
     <a class="btn" id="btnXlsx" href="/download"
        title="下载本地整理好的完整清单（两个来源合并去重后的 5474 条，16 个 sheet：全部资源 + 板块/平台/标签汇总 + 各板块分表 + 最近更新）。每次同步成功后自动重新生成，点这里拿到的永远是最新版">下载 Excel</a>
     <button class="btn primary" id="btnReload" title="从上游重新抓取（联网，约 10~80 秒）">同步上游</button>
@@ -288,6 +313,38 @@ function splitTags(t){
           .split(';').map(x => x.trim()).filter(Boolean);
 }
 
+/* ---------- 版本徽标 + GitHub 对比（学 DockerBuddy：有新版变绿） ---------- */
+const GH_API = 'https://api.github.com/repos/rachavip/panshare/releases/latest';
+function cmpVer(a, b){
+  // '1.0.0' vs '1.2.0' → 按数字段比较
+  const pa = String(a).replace(/^v/,'').split('.').map(Number);
+  const pb = String(b).replace(/^v/,'').split('.').map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++){
+    const x = pa[i] || 0, y = pb[i] || 0;
+    if (x !== y) return x - y;
+  }
+  return 0;
+}
+async function checkVersion(){
+  const tag = $('verTag');
+  try{
+    const [rLocal, rGh] = await Promise.all([
+      fetch('version.json?t=' + Date.now()).then(r => r.ok ? r.json() : null).catch(() => null),
+      fetch(GH_API, { headers: { 'Accept': 'application/vnd.github+json' } }).then(r => r.ok ? r.json() : null).catch(() => null)
+    ]);
+    const lv = rLocal && rLocal.version ? rLocal.version : '0.0.0';
+    tag.textContent = 'v' + lv;
+    tag.title = '当前版本 v' + lv + ' · GitHub: ' + (rGh && rGh.tag_name ? rGh.tag_name : '无法连接');
+    if (rGh && rGh.tag_name && cmpVer(rGh.tag_name, lv) > 0){
+      tag.classList.add('has-update');
+      tag.title = '⚠ GitHub 已有新版 ' + rGh.tag_name + '（当前 v' + lv + '）· docker compose pull && docker compose up -d 升级';
+    }
+  }catch(e){
+    tag.textContent = 'v—';
+    tag.title = '版本信息读取失败';
+  }
+}
+
 /* ---------- 启动 ---------- */
 async function boot(){
   try{
@@ -309,6 +366,7 @@ async function boot(){
     ['top','panel','result'].forEach(id => $(id).style.display = '');
     apply();
     showStatusBanner();
+    checkVersion();
   }catch(e){
     $('boot').innerHTML =
       '<div class="err"><b>数据载入失败</b><br><br>' +
