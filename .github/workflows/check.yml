@@ -1,0 +1,32 @@
+# 源码检查（学自夜读的模式：push 时自动跑检查，本地通过不代表 CI 通过）
+name: check
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Python 语法检查
+        run: |
+          python3 -m py_compile fetch.py serve.py
+          echo "✓ Python 语法 OK"
+
+      - name: Shell 脚本语法检查
+        run: |
+          bash -n entrypoint.sh
+          echo "✓ entrypoint.sh 语法 OK"
+
+      - name: compose 配置检查
+        run: |
+          python3 -c "import yaml,sys; yaml.safe_load(open('docker-compose.yml'))" 2>/dev/null \
+            || python3 -c "
+          import re
+          txt = open('docker-compose.yml').read()
+          assert 'services:' in txt and '8765:8765' in txt and './data:/app/data' in txt
+          print('✓ docker-compose.yml 结构 OK')"
