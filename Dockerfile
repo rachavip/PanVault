@@ -17,7 +17,7 @@ RUN wget -q https://wpsai.wpscdn.cn/skillhub/pro/v2.6.13/releases/kdocs-cli-2.6.
     && kdocs-cli version
 
 # ---- 复制程序代码（数据目录不复制，由 compose 卷挂载，首次启动自动拉取）----
-COPY fetch.py serve.py index.html /app/
+COPY fetch.py serve.py index.html logo.png /app/
 COPY entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh
 
