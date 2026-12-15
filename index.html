@@ -1,0 +1,653 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>资源仓库 · 本地查询系统</title>
+<style>
+:root{
+  --bg:#f5f6fa; --card:#fff; --line:#e3e6ef; --txt:#111827; --sub:#4b5563;
+  --brand:#3557d6; --brand-soft:#eef2ff; --tag:#f1f3f9;
+  --quark:#2d6a34; --quark-bg:#eaf6ec;
+  --baidu:#c25a00; --baidu-bg:#fff3e8;
+  --xunlei:#1858a8; --xunlei-bg:#eaf1fb;
+  --ok:#1f9d55; --warn:#c98a00;
+  /* 「最近更新」专属橙色：醒目但不刺眼，用来把最新内容从归档里挑出来 */
+  --new:#e8730c; --new-soft:#fff5e9; --new-line:#ffd9a8; --new-deep:#b85600;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{
+  background:var(--bg);color:var(--txt);
+  /* 字号 14→15，字重 400→450，字体栈优先用各系统渲染最清晰的中文字体 */
+  font:15px/1.65 "HarmonyOS Sans SC","PingFang SC","Microsoft YaHei",
+       "Source Han Sans SC","Noto Sans CJK SC",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  font-weight:450;
+}
+/* ---------- 顶部 ---------- */
+.top{
+  background:#fff;border-bottom:1px solid var(--line);
+  padding:18px 24px;display:flex;align-items:center;gap:14px;flex-wrap:wrap;
+}
+.brand{display:flex;align-items:center;gap:10px}
+.brand .dot{width:10px;height:10px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 4px rgba(31,157,85,.14)}
+.brand h1{font-size:19px;margin:0;font-weight:700;letter-spacing:.3px}
+.top .stat{color:var(--sub);font-size:13.5px}
+.top .stat b{color:var(--txt);font-weight:700;font-size:14px}
+.top .right{margin-left:auto;display:flex;gap:8px;align-items:center}
+.btn{
+  font:inherit;font-size:14px;font-weight:550;padding:8px 16px;border-radius:8px;
+  border:1px solid var(--line);background:#fff;color:var(--txt);cursor:pointer;
+  text-decoration:none;display:inline-flex;align-items:center;gap:6px;
+}
+.btn:hover{border-color:var(--brand);color:var(--brand)}
+.btn.primary{background:var(--brand);border-color:var(--brand);color:#fff}
+.btn.primary:hover{background:#2843ad;color:#fff}
+/* ---------- 筛选区 ---------- */
+.panel{
+  padding:16px 24px;background:#fff;border-bottom:1px solid var(--line);
+  display:flex;gap:10px;flex-wrap:wrap;align-items:center;
+  position:sticky;top:0;z-index:30;box-shadow:0 1px 6px rgba(20,28,56,.05);
+}
+.panel input[type=search],.panel select{
+  font:inherit;font-size:14px;font-weight:500;padding:10px 13px;
+  border:1px solid var(--line);border-radius:9px;
+  background:#fff;color:var(--txt);outline:none;
+}
+.panel input[type=search]{flex:1;min-width:200px}
+.panel input[type=search]:focus,.panel select:focus{border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-soft)}
+.panel select{min-width:130px;cursor:pointer}
+.chips{display:flex;gap:8px;flex-wrap:wrap;width:100%;margin-top:3px}
+.chip{
+  font-size:13.5px;font-weight:550;padding:6px 13px;border-radius:20px;
+  border:1px solid var(--line);background:#fff;color:var(--sub);
+  cursor:pointer;user-select:none;transition:.15s;
+}
+.chip:hover{border-color:var(--brand);color:var(--brand)}
+.chip.on{background:var(--brand);border-color:var(--brand);color:#fff;font-weight:600}
+.chip .c{opacity:.75;font-size:12.5px;font-weight:600;margin-left:4px}
+/* 「最近更新」胶囊：橙色描边+浅橙底，固定排在所有板块之前 */
+.chip.nwchip{
+  background:var(--new-soft);border-color:var(--new-line);color:var(--new-deep);
+  font-weight:650;
+}
+.chip.nwchip:hover{border-color:var(--new);color:var(--new)}
+.chip.nwchip.on{background:var(--new);border-color:var(--new);color:#fff}
+.chip.nwchip .c{opacity:.85}
+/* ---------- 结果区 ---------- */
+.wrap{padding:18px 24px 60px;max-width:1400px;margin:0 auto}
+.resbar{display:flex;align-items:center;gap:10px;margin:0 0 12px;color:var(--sub);font-size:14px}
+.resbar b{color:var(--txt);font-size:16.5px;font-weight:700}
+.card{
+  background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden;
+}
+table{width:100%;border-collapse:collapse}
+thead th{
+  background:#fafbfe;text-align:left;font-weight:700;font-size:13.5px;color:#374151;
+  padding:12px 14px;border-bottom:2px solid var(--line);white-space:nowrap;
+}
+tbody td{padding:12px 14px;border-bottom:1px solid #f2f4f9;vertical-align:top;font-weight:500}
+tbody tr:last-child td{border-bottom:none}
+tbody tr:hover{background:#fafbff}
+td.no{color:var(--sub);font-variant-numeric:tabular-nums;width:50px;font-size:13.5px}
+td.bd{width:96px;white-space:nowrap}
+td.bd span{background:var(--brand-soft);color:var(--brand);padding:3px 9px;border-radius:6px;font-size:12.5px;font-weight:650}
+/* 封面列：48x48 圆角缩略图，无封面显示浅灰占位 */
+td.cv{width:64px;white-space:nowrap;text-align:center}
+td.cv img{width:48px;height:48px;object-fit:cover;border-radius:8px;display:block;margin:0 auto;
+  border:1px solid var(--line);cursor:zoom-in;transition:.15s;background:#f1f3f9}
+td.cv img:hover{transform:scale(1.08);box-shadow:0 3px 10px rgba(20,28,56,.18)}
+td.cv .noc{width:48px;height:48px;border-radius:8px;background:#f1f3f9;border:1px solid var(--line);
+  color:#9ca3af;font-size:10.5px;display:flex;align-items:center;justify-content:center;margin:0 auto}
+td.plat{width:88px;white-space:nowrap}
+td.plat span{padding:3px 9px;border-radius:6px;font-size:12.5px;font-weight:650;background:#eef0f5;color:#374151}
+td.plat span.q{background:var(--quark-bg);color:var(--quark)}
+td.plat span.b{background:var(--baidu-bg);color:var(--baidu)}
+td.plat span.x{background:var(--xunlei-bg);color:var(--xunlei)}
+td.tg{width:136px}
+td.tg em{background:var(--tag);color:#374151;font-style:normal;padding:3px 9px;border-radius:6px;font-size:12.5px;font-weight:550;display:inline-block;max-width:124px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}
+td.lk{width:76px;white-space:nowrap}
+td.lk a{
+  display:inline-block;padding:6px 14px;border-radius:7px;background:var(--brand);
+  color:#fff;text-decoration:none;font-size:13px;font-weight:600;
+}
+td.lk a:hover{background:#2843ad}
+mark{background:#ffe9a8;padding:0 2px;border-radius:3px;font-weight:700}
+.name{line-height:1.55;font-weight:550}
+/* 「最近更新」条目的橙色角标、日期、简介 */
+.nw{display:inline-block;background:var(--new-soft);color:var(--new-deep);
+  border:1px solid var(--new-line);
+  font-size:11.5px;line-height:1.2;padding:3px 7px;border-radius:4px;margin-right:7px;
+  vertical-align:middle;font-weight:700;letter-spacing:.3px;white-space:nowrap}
+.dt{display:inline-block;color:var(--sub);font-size:12.5px;font-weight:600;margin-right:9px;
+  font-variant-numeric:tabular-nums;vertical-align:middle}
+.sm{color:var(--sub);font-size:12.5px;margin-top:4px;line-height:1.55;font-weight:450;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+/* 「最近更新」整行左侧加橙色竖条，滚动时也能一眼认出 */
+tr.isnew td.no{box-shadow:inset 3px 0 0 var(--new)}
+tr.isnew{background:#fffcf7}
+tr.isnew:hover{background:#fff8ee}
+.more{padding:20px;text-align:center}
+/* 封面点击放大（lightbox） */
+#lb{position:fixed;inset:0;background:rgba(15,20,35,.82);display:none;
+  align-items:center;justify-content:center;z-index:300;cursor:zoom-out}
+#lb img{max-width:92vw;max-height:88vh;border-radius:10px;box-shadow:0 12px 48px rgba(0,0,0,.4)}
+#lb .cap{position:fixed;left:0;right:0;bottom:26px;text-align:center;color:#fff;
+  font-size:14px;font-weight:550;text-shadow:0 1px 4px rgba(0,0,0,.6);padding:0 20px}
+.empty{padding:60px 20px;text-align:center;color:var(--sub)}
+.empty .big{font-size:16px;color:var(--txt);margin-bottom:6px;font-weight:650}
+/* ---------- 状态横幅 ---------- */
+.banner{
+  border-radius:12px;padding:15px 18px;margin-bottom:14px;
+  display:flex;gap:12px;flex-wrap:wrap;align-items:baseline;
+  font-size:13.5px;line-height:1.7;font-weight:500;
+}
+.banner b{font-size:14px;font-weight:700}
+.banner span{color:var(--sub)}
+.banner .act{color:var(--txt)}
+.banner code{background:rgba(0,0,0,.06);padding:1px 6px;border-radius:4px;font-size:13px;font-weight:600}
+.banner .tm{margin-left:auto;font-size:12.5px;opacity:.75}
+.banner.warn{background:#fff9e8;border:1px solid #f0dfa8}
+.banner.warn b{color:#8a6100}
+.banner.errb{background:#fdf0f0;border:1px solid #f2cccc}
+.banner.errb b{color:#a12b2b}
+
+/* ---------- 同步提示条 ---------- */
+.toast{
+  position:fixed;left:50%;bottom:28px;transform:translateX(-50%);
+  padding:12px 22px;border-radius:10px;font-size:14px;line-height:1.5;font-weight:550;
+  background:#1c2130;color:#fff;box-shadow:0 6px 22px rgba(0,0,0,.18);
+  z-index:200;display:none;max-width:min(560px,90vw);
+}
+.toast.info{background:#1c2130}
+.toast.ok{background:#146b3a}
+.toast.err{background:#a12b2b}
+
+/* ---------- 加载遮罩 ---------- */
+#boot{
+  position:fixed;inset:0;background:var(--bg);display:flex;align-items:center;
+  justify-content:center;flex-direction:column;gap:14px;z-index:99;color:var(--sub);font-size:13px;
+}
+#boot .ring{width:34px;height:34px;border:3px solid var(--line);border-top-color:var(--brand);border-radius:50%;animation:sp .8s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+.err{max-width:560px;background:#fff;border:1px solid var(--line);border-radius:12px;padding:22px;line-height:1.8}
+.err code{background:#f3f4f8;padding:2px 6px;border-radius:4px;font-size:12.5px}
+@media(max-width:820px){
+  .wrap,.panel,.top{padding-left:14px;padding-right:14px}
+  td.bd,td.plat,td.tg,td.cv,th.bd,th.plat,th.tg,th.cv{display:none}
+  thead th{position:static}
+}
+</style>
+</head>
+<body>
+
+<div id="boot">
+  <div class="ring"></div>
+  <div>正在载入数据…</div>
+</div>
+
+<!-- 顶部状态栏 -->
+<div class="top" style="display:none" id="top">
+  <div class="brand">
+    <span class="dot" id="dot"></span>
+    <h1>资源仓库</h1>
+  </div>
+  <div class="stat" id="statTop"></div>
+  <div class="right">
+    <a class="btn" id="btnXlsx" href="/download"
+       title="下载本地整理好的完整清单（两个来源合并去重后的 5474 条，16 个 sheet：全部资源 + 板块/平台/标签汇总 + 各板块分表 + 最近更新）。每次同步成功后自动重新生成，点这里拿到的永远是最新版">下载 Excel</a>
+    <button class="btn primary" id="btnReload" title="从上游重新抓取（联网，约 10~80 秒）">同步上游</button>
+  </div>
+</div>
+
+<!-- 筛选面板 -->
+<div class="panel" style="display:none" id="panel">
+  <input type="search" id="q" placeholder="搜索资源名称 / 标签 / 链接…（回车立即搜）">
+  <select id="fp"><option value="">全部网盘</option></select>
+  <select id="sort">
+    <option value="new">最新优先（最近更新在前）</option>
+    <option value="def">默认顺序（板块内）</option>
+    <option value="az">名称 A→Z</option>
+    <option value="za">名称 Z→A</option>
+  </select>
+  <button class="btn" id="btnReset">重置</button>
+  <div class="chips" id="chips"></div>
+</div>
+
+<div class="wrap" style="display:none" id="result">
+  <div class="resbar">
+    <span>匹配 <b id="cnt">0</b> 条</span>
+    <span id="cntHint" style="color:var(--sub)"></span>
+  </div>
+  <div class="card">
+    <table>
+      <thead>
+        <tr>
+          <th>#</th><th class="bd">板块</th><th class="cv">封面</th><th>资源名称</th>
+          <th class="plat">网盘</th><th class="tg">标签</th><th>链接</th>
+        </tr>
+      </thead>
+      <tbody id="tb"></tbody>
+    </table>
+  </div>
+  <div class="more" id="more"><button class="btn" id="btnMore">加载更多</button></div>
+</div>
+
+<!-- 封面放大层 -->
+<div id="lb"><img alt="封面大图"><div class="cap"></div></div>
+
+<script>
+/* =========================================================
+   资源仓库 · 本地查询系统
+   数据来自 data/records.json（由 fetch.py 定时生成）
+   ========================================================= */
+const PAGE = 150;
+
+let DATA = [];        // 全部记录
+let META = null;
+let STATUS = null;    // 最近抓取状态（ok / auth_required / error）
+let filtered = [];    // 筛选后
+let shown = 0;        // 已渲染条数
+
+const $ = id => document.getElementById(id);
+
+/* ---------- 封面放大 ---------- */
+function showCover(src){
+  const lb = $('lb');
+  lb.querySelector('img').src = src;
+  lb.style.display = 'flex';
+}
+$('lb').addEventListener('click', () => { $('lb').style.display = 'none'; });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') $('lb').style.display = 'none';
+});
+
+/* ---------- 工具 ---------- */
+function esc(s){
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => (
+    {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]
+  ));
+}
+function hi(text, kw){
+  const s = String(text == null ? '' : text);
+  if (!kw) return esc(s);
+  const i = s.toLowerCase().indexOf(kw);
+  if (i < 0) return esc(s);
+  return esc(s.slice(0, i)) + '<mark>' + esc(s.slice(i, i + kw.length)) + '</mark>' + esc(s.slice(i + kw.length));
+}
+function platClass(p){
+  if (!p) return '';
+  if (p.indexOf('夸克') === 0) return 'q';
+  if (p.indexOf('百度') === 0) return 'b';
+  if (p.indexOf('迅雷') >= 0) return 'x';
+  return '';
+}
+function splitTags(t){
+  if (!t) return [];
+  return t.replace(/；/g, ';').replace(/，/g, ';').replace(/、/g, ';')
+          .split(';').map(x => x.trim()).filter(Boolean);
+}
+
+/* ---------- 启动 ---------- */
+async function boot(){
+  try{
+    // 用时间戳防缓存，确保拿到最新抓取结果
+    const bust = '?t=' + Date.now();
+    const [rRec, rMeta, rStatus] = await Promise.all([
+      fetch('data/records.json' + bust),
+      fetch('data/meta.json' + bust).catch(() => null),
+      fetch('data/status.json' + bust).catch(() => null)
+    ]);
+    if (!rRec.ok) throw new Error('records.json 读取失败 HTTP ' + rRec.status);
+    DATA = await rRec.json();
+    if (rMeta && rMeta.ok) { try { META = await rMeta.json(); } catch(e){} }
+    if (rStatus && rStatus.ok) { try { STATUS = await rStatus.json(); } catch(e){} }
+    if (!Array.isArray(DATA) || !DATA.length) throw new Error('数据为空');
+
+    initUI();
+    $('boot').style.display = 'none';
+    ['top','panel','result'].forEach(id => $(id).style.display = '');
+    apply();
+    showStatusBanner();
+  }catch(e){
+    $('boot').innerHTML =
+      '<div class="err"><b>数据载入失败</b><br><br>' +
+      esc(e.message) + '<br><br>' +
+      '请确认：<br>' +
+      '1. <code>data/records.json</code> 与 <code>index.html</code> 在同一目录下的 <code>data</code> 文件夹里<br>' +
+      '2. 已运行过一次 <code>fetch.py</code>（或双击「更新数据.bat」）<br>' +
+      '3. 本页面通过「打开查询界面.bat」打开（直接双击 html 会被浏览器拦截本地读取）' +
+      '</div>';
+  }
+}
+
+/* ---------- 状态横幅：凭证失效 / 抓取失败 ---------- */
+function showStatusBanner(){
+  if (!STATUS || STATUS.kind === 'ok') return;
+  const wrap = $('result');
+  const div = document.createElement('div');
+  div.className = 'banner ' + (STATUS.kind === 'auth_required' ? 'warn' : 'errb');
+  if (STATUS.kind === 'auth_required'){
+    div.innerHTML =
+      '<b>WPS 凭证已过期，自动抓取已暂停</b>' +
+      '<span>页面显示的是上次成功抓取的数据' +
+        (META && META.fetched_at ? '（' + esc(META.fetched_at) + '）' : '') +
+      '</span>' +
+      '<span class="act">用手机扫码登录一次即可恢复，扫完会自动继续抓取 —— ' +
+        '<button class="btn primary" id="btnLogin" style="margin-left:6px;padding:5px 14px">扫码登录</button>' +
+      '</span>' +
+      '<span class="tm">' + esc(STATUS.time || '') + '</span>';
+  }else{
+    div.innerHTML =
+      '<b>最近一次抓取未成功</b>' +
+      '<span>' + esc(STATUS.message || '') + '</span>' +
+      '<span class="tm">' + esc(STATUS.time || '') + '</span>';
+  }
+  wrap.insertBefore(div, wrap.firstChild);
+
+  // 横幅上的「扫码登录」：点了就在本地服务里拉起登录窗口，成功后自动同步
+  const bl = $('btnLogin');
+  if (bl){
+    bl.addEventListener('click', async () => {
+      bl.disabled = true; bl.textContent = '等待扫码…';
+      showSyncToast('已打开登录窗口，请用手机扫码…', 'info');
+      try{ await fetch('/api/login?t=' + Date.now()); }catch(e){}
+      if (syncTimer) clearInterval(syncTimer);
+      syncTimer = setInterval(pollSync, 1500);
+    });
+  }
+}
+
+/* ---------- 初始化界面 ---------- */
+function initUI(){
+  // 顶部统计
+  const total = DATA.length;
+  let stamp = '未知';
+  if (META && META.fetched_at) stamp = META.fetched_at;
+  const el = $('statTop');
+  let sm = '共 <b>' + total.toLocaleString() + '</b> 条';
+  // 有「最近更新」时把两个来源的构成标出来，用户一眼知道最新内容有没有进来
+  if (META && META.recent_total){
+    sm += '（归档 ' + (META.archive_total||0).toLocaleString() +
+          ' + 最新 ' + META.recent_total.toLocaleString() +
+          (META.added_history ? ' + 历史 ' + META.added_history : '') + '）';
+  } else if (META && META.sheets){
+    sm += ' · <b>' + META.sheets + '</b> 个板块';
+  }
+  sm += ' · 更新于 <b>' + esc(stamp) + '</b>';
+  el.innerHTML = sm;
+
+  // 网盘下拉
+  const pc = new Map();
+  DATA.forEach(r => { const p = r.p || '未标注'; pc.set(p, (pc.get(p) || 0) + 1); });
+  const fp = $('fp');
+  [...pc.entries()].sort((a,b)=>b[1]-a[1]).forEach(([k,v])=>{
+    const o = document.createElement('option');
+    o.value = k; o.textContent = k + '（' + v + '）';
+    fp.appendChild(o);
+  });
+
+  // 板块 chips
+  const bc = new Map();
+  DATA.forEach(r => {
+    // 「最近更新」的条目已经归入各自真实板块（知识技能/赚钱相关…），
+    // 所以这里按 b 统计就不会多出一个叫「最近更新」的板块。
+    const b = r.b || '未分类'; bc.set(b, (bc.get(b) || 0) + 1);
+  });
+  const chips = $('chips');
+  const all = document.createElement('div');
+  all.className = 'chip on'; all.dataset.b = ''; all.dataset.src = '';
+  all.innerHTML = '全部板块<span class="c">' + DATA.length + '</span>';
+  chips.appendChild(all);
+
+  // 「最近更新」胶囊固定排在最前，橙色醒目：它是一个跨板块的“最新内容”视图，
+  // 不参与板块计数排序，否则会被挤到中间去，用户还得找。
+  const nwCount = DATA.filter(r => r.src === '最近更新').length;
+  if (nwCount){
+    const nc = document.createElement('div');
+    nc.className = 'chip nwchip'; nc.dataset.b = ''; nc.dataset.src = '最近更新';
+    nc.innerHTML = '最近更新<span class="c">' + nwCount + '</span>';
+    chips.appendChild(nc);
+  }
+
+  [...bc.entries()].sort((a,b)=>b[1]-a[1]).forEach(([k,v])=>{
+    const d = document.createElement('div');
+    d.className = 'chip'; d.dataset.b = k; d.dataset.src = '';
+    d.innerHTML = esc(k) + '<span class="c">' + v + '</span>';
+    chips.appendChild(d);
+  });
+
+  chips.addEventListener('click', e => {
+    const t = e.target.closest('.chip');
+    if (!t) return;
+    [...chips.children].forEach(c => c.classList.remove('on'));
+    t.classList.add('on');
+    apply();
+  });
+}
+
+/* ---------- 筛选 ---------- */
+function apply(){
+  const kw = $('q').value.trim().toLowerCase();
+  const activeChip = document.querySelector('#chips .chip.on');
+  const board = activeChip ? (activeChip.dataset.b || '') : '';
+  const srcFilter = activeChip ? (activeChip.dataset.src || '') : '';
+  const plat = $('fp').value;
+  const sort = $('sort').value;
+
+  filtered = DATA.filter(r => {
+    if (board && (r.b || '未分类') !== board) return false;
+    if (srcFilter && r.src !== srcFilter) return false;
+    if (plat && (r.p || '未标注') !== plat) return false;
+    if (kw){
+      const hay = ((r.n||'') + ' ' + (r.t||'') + ' ' + (r.u||'') + ' ' + (r.b||'') +
+                   ' ' + (r.s||'')).toLowerCase();
+      if (hay.indexOf(kw) < 0) return false;
+    }
+    return true;
+  });
+
+  if (sort === 'az') filtered.sort((a,b)=>(a.n||'').localeCompare(b.n||'', 'zh'));
+  else if (sort === 'za') filtered.sort((a,b)=>(b.n||'').localeCompare(a.n||'', 'zh'));
+  else if (sort === 'new'){
+    // 最新优先：「最近更新」按日期倒序排在最前，资源归档跟在后面
+    filtered.sort((a,b)=>{
+      const an = a.src === '最近更新' ? 1 : 0, bn = b.src === '最近更新' ? 1 : 0;
+      if (an !== bn) return bn - an;
+      if (an && bn) return (b.d||'').localeCompare(a.d||'');
+      return 0;
+    });
+  }
+
+  render(true);
+}
+
+/* ---------- 渲染 ---------- */
+function render(reset){
+  const tb = $('tb');
+  const kw = $('q').value.trim().toLowerCase();
+
+  if (reset){ tb.innerHTML = ''; shown = 0; }
+
+  if (!filtered.length){
+    tb.innerHTML = '<tr><td colspan="7" class="empty">' +
+      '<div class="big">没有匹配的资源</div>换个关键词或清空筛选试试</td></tr>';
+    $('cnt').textContent = '0';
+    $('cntHint').textContent = '共 ' + DATA.length.toLocaleString() + ' 条';
+    $('more').style.display = 'none';
+    return;
+  }
+
+  const slice = filtered.slice(shown, shown + PAGE);
+  const html = slice.map((r, i) => {
+    const idx = shown + i + 1;
+    const pc = platClass(r.p);
+    const isNew = r.src === '最近更新';
+    // 「最近更新」带橙色角标+日期+简介；归档条目保持原样，不给视觉噪音
+    const tag = (isNew ? '<span class="nw">最近更新</span>' : '') +
+                (isNew && r.d ? '<span class="dt">' + esc(r.d) + '</span>' : '');
+    const desc = isNew && r.s ? '<div class="sm">' + esc(r.s) + '</div>' : '';
+    // 封面：只有「最近更新」的条目有（上游带封面字段），点击放大
+    const cov = r.cov_path
+      ? '<img src="' + esc(r.cov_path) + '" alt="封面" loading="lazy" '
+        + 'onclick="showCover(this.src)" title="点击放大">'
+      : '<span class="noc">无</span>';
+    return '<tr' + (isNew ? ' class="isnew"' : '') + '>' +
+      '<td class="no">' + idx + '</td>' +
+      '<td class="bd"><span>' + esc(r.b || '-') + '</span></td>' +
+      '<td class="cv">' + cov + '</td>' +
+      '<td class="name">' + tag + hi(r.n || '-', kw) + desc + '</td>' +
+      '<td class="plat"><span class="' + pc + '">' + esc(r.p || '-') + '</span></td>' +
+      '<td class="tg"><em title="' + esc(r.t || '') + '">' + hi(r.t || '-', kw) + '</em></td>' +
+      '<td class="lk">' + (r.u
+          ? '<a href="' + esc(r.u) + '" target="_blank" rel="noopener noreferrer">打开</a>'
+          : '<span style="color:var(--sub);font-size:12.5px">无</span>') + '</td>' +
+    '</tr>';
+  }).join('');
+
+  tb.insertAdjacentHTML('beforeend', html);
+  shown += slice.length;
+
+  $('cnt').textContent = filtered.length.toLocaleString();
+  $('cntHint').textContent = filtered.length === DATA.length
+    ? '共 ' + DATA.length.toLocaleString() + ' 条（已显示 ' + shown + '）'
+    : '已显示 ' + shown + ' / ' + filtered.length.toLocaleString() + ' 条';
+  $('more').style.display = shown < filtered.length ? 'block' : 'none';
+}
+
+/* ---------- 事件 ---------- */
+let timer = null;
+$('q').addEventListener('input', () => {
+  clearTimeout(timer);
+  timer = setTimeout(apply, 180);
+});
+$('q').addEventListener('keydown', e => {
+  if (e.key === 'Enter'){ clearTimeout(timer); apply(); }
+});
+$('fp').addEventListener('change', apply);
+$('sort').addEventListener('change', apply);
+$('btnMore').addEventListener('click', () => render(false));
+$('btnReset').addEventListener('click', () => {
+  $('q').value = '';
+  $('fp').value = '';
+  $('sort').value = 'new';
+  document.querySelectorAll('#chips .chip').forEach((c,i) => c.classList.toggle('on', i === 0));
+  apply();
+});
+/* ---------- 同步上游：真正联网重抓 ---------- */
+const btnSync = $('btnReload');
+let syncTimer = null;
+
+function setSyncBtn(text, busy){
+  btnSync.textContent = text;
+  btnSync.disabled = !!busy;
+  btnSync.style.opacity = busy ? .65 : 1;
+  btnSync.style.cursor = busy ? 'progress' : 'pointer';
+}
+
+function showSyncToast(msg, kind){
+  let t = $('syncToast');
+  if (!t){
+    t = document.createElement('div');
+    t.id = 'syncToast';
+    t.className = 'toast';
+    document.body.appendChild(t);
+  }
+  t.className = 'toast ' + (kind || '');
+  t.innerHTML = msg;
+  t.style.display = 'block';
+}
+
+function hideToast(delay){
+  const t = $('syncToast');
+  if (!t) return;
+  setTimeout(() => { t.style.display = 'none'; }, delay || 0);
+}
+
+async function pollSync(){
+  try{
+    const r = await fetch('/api/sync-status?t=' + Date.now());
+    const s = await r.json();
+    if (s.running){
+      setSyncBtn('同步中…', true);
+      showSyncToast('正在从上游抓取数据，约 10~80 秒…', 'info');
+      return;
+    }
+    if (s.phase === 'login'){
+      setSyncBtn('同步中…', true);
+      showSyncToast('请在弹出的浏览器窗口用手机扫码登录…', 'info');
+      return;
+    }
+    clearInterval(syncTimer); syncTimer = null;
+
+    if (s.phase === 'ok'){
+      setSyncBtn('同步上游', false);
+      // 数据已更新，重新载入
+      const bust = '?t=' + Date.now();
+      const [rRec, rMeta] = await Promise.all([
+        fetch('data/records.json' + bust),
+        fetch('data/meta.json' + bust).catch(() => null)
+      ]);
+      DATA = await rRec.json();
+      if (rMeta && rMeta.ok){ try{ META = await rMeta.json(); }catch(e){} }
+      // 重建筛选控件
+      $('fp').innerHTML = '<option value="">全部网盘</option>';
+      $('chips').innerHTML = '';
+      initUI();
+      apply();
+      // 清掉旧横幅
+      document.querySelectorAll('.banner').forEach(x => x.remove());
+      showSyncToast('✓ ' + esc(s.message || '同步完成'), 'ok');
+      hideToast(4000);
+    } else if (s.phase === 'auth_required'){
+      setSyncBtn('同步上游', false);
+      showSyncToast('✗ ' + esc(s.message || '凭证已过期'), 'err');
+      hideToast(12000);
+      // 刷新页面让「扫码登录」横幅出来
+      setTimeout(() => location.reload(), 2500);
+    } else {
+      setSyncBtn('同步上游', false);
+      showSyncToast('✗ ' + esc(s.message || '同步失败'), 'err');
+      hideToast(10000);
+    }
+  }catch(e){
+    setSyncBtn('同步上游', false);
+    showSyncToast('✗ 状态查询失败：' + esc(e.message), 'err');
+    clearInterval(syncTimer); syncTimer = null;
+  }
+}
+
+btnSync.addEventListener('click', async () => {
+  if (btnSync.disabled) return;
+  setSyncBtn('同步中…', true);
+  showSyncToast('已开始从上游同步…', 'info');
+  try{
+    const r = await fetch('/api/sync?t=' + Date.now());
+    const j = await r.json();
+    if (!j.started && !j.running){
+      setSyncBtn('同步上游', false);
+      showSyncToast('✗ ' + esc(j.message || '无法启动同步'), 'err');
+      hideToast(6000);
+      return;
+    }
+  }catch(e){
+    setSyncBtn('同步上游', false);
+    showSyncToast('✗ 请求失败：' + esc(e.message), 'err');
+    hideToast(6000);
+    return;
+  }
+  if (syncTimer) clearInterval(syncTimer);
+  syncTimer = setInterval(pollSync, 1200);
+});
+
+/* 键盘快捷键：/ 聚焦搜索框 */
+document.addEventListener('keydown', e => {
+  if (e.key === '/' && document.activeElement !== $('q')){
+    e.preventDefault(); $('q').focus();
+  }
+});
+
+boot();
+</script>
+</body>
+</html>

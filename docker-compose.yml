@@ -1,0 +1,24 @@
+# 资源仓库查询系统 · docker-compose 部署
+# 用法：
+#   1. 把 KDOCS_TOKEN 填进 .env（见 README，或用 `kdocs-cli auth status` 查询）
+#   2. docker-compose up -d
+#   3. 浏览器打开 http://NAS或服务器IP:8765
+#
+# 首次启动会自动拉取全部数据（空库 → 自动 fetch），之后每 6 小时自动同步。
+
+services:
+  resource-query:
+    build: .
+    image: resource-query:latest
+    container_name: resource-query
+    ports:
+      - "8765:8765"
+    environment:
+      # 金山文档凭证（必填，否则首次拉取会失败）
+      # 获取方式：电脑端跑 `kdocs-cli auth status` 查看，或登录网页后台复制 Token
+      KDOCS_TOKEN: ${KDOCS_TOKEN}
+    volumes:
+      # 数据持久化：records.json / resources.db / covers 都在宿主机 data/ 下
+      # 容器重建（docker-compose up --build）数据不丢
+      - ./data:/app/data
+    restart: unless-stopped

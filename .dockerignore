@@ -1,0 +1,14 @@
+# 构建镜像时不需要的：数据、日志、缓存、Windows 专用脚本
+data/records.json
+data/resources.db
+data/meta.json
+data/status.json
+data/*.log
+data/serve.pid
+data/covers/
+__pycache__/
+*.pyc
+*.bat
+NAS部署包/
+*.tar.gz
+使用说明.md

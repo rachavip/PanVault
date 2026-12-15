@@ -1,0 +1,21 @@
+# 数据不入库：首次部署由容器自动拉取，仓库保持干净
+data/records.json
+data/resources.db
+data/meta.json
+data/status.json
+data/sync.log
+data/serve.log
+data/fetch.log
+data/fetch.stdout.log
+data/serve.pid
+data/fetch.lock
+data/covers/
+data/*.xlsx
+
+# Python
+__pycache__/
+*.pyc
+
+# 部署产物
+NAS部署包/
+*.tar.gz
