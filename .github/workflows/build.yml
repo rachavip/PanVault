@@ -1,6 +1,6 @@
 # 构建并发布镜像到 GHCR（学自 night-library 的 docker-publish.yml）
 # push 到 main（或打 v* 标签）后自动构建镜像并推送到 GHCR
-# 镜像地址：ghcr.io/rachavip/panshare:latest
+# 镜像地址：ghcr.io/rachavip/PanVault:latest（IMAGE_NAME 取 github.repository，改仓库名自动跟随）
 name: build
 
 on:

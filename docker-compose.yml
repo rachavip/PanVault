@@ -4,9 +4,9 @@
 # 首次启动自动拉取全部数据（空库 → 自动 fetch），之后每 6 小时自动同步。
 
 services:
-  panshare:
-    image: ghcr.io/rachavip/panshare:latest
-    container_name: panshare
+  panvault:
+    image: ghcr.io/rachavip/panvault:latest
+    container_name: panvault
     ports:
       - "8765:8765"
     environment:
