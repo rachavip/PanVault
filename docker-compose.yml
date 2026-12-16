@@ -21,8 +21,6 @@ services:
     volumes:
       # 查询数据（records.json / resources.db / covers）
       - ./data:/app/data
-      # WPS 凭证持久化：token 可能存以下任一路径（随 CLI 版本/平台不同），
-      # 两个都挂载，容器重建不丢
+      # WPS 凭证持久化：扫码登录成功后 token 存这里，容器重建不丢
       - ./data/kdocs:/root/.kdocs-cli
-      - ./data/kdocs-config:/root/.config/kdocs-cli
     restart: unless-stopped
