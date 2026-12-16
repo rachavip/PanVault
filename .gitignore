@@ -19,3 +19,6 @@ __pycache__/
 # 部署产物
 NAS部署包/
 *.tar.gz
+ssh_nas.py
+nas_set_token_cmd.txt
+nas_token.txt
