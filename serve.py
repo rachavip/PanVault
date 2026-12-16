@@ -480,12 +480,11 @@ def main():
     except Exception as e:
         _slog(f"[boot-diag] 异常 {e!r}")
 
-    # 数据检查
+    # 数据检查：容器/首次部署时 data/ 为空是正常状态——页面必须照常起来，
+    # 用户在网页上点「同步上游」完成授权后数据会自动进来
     rec = os.path.join(BASE_DIR, "data", "records.json")
     if not os.path.exists(rec):
-        print("✗ 还没抓到数据。请先双击「更新数据.bat」，或运行 python fetch.py")
-        input("按回车退出…")
-        return 1
+        print("· data/ 暂无数据：页面正常启动，点「同步上游」授权抓取即可")
 
     # 已有实例在跑：不重复起服务，直接开浏览器
     running = find_running(parse_port())
@@ -501,7 +500,6 @@ def main():
     if not port:
         print(f"✗ {DEFAULT_PORT}~{DEFAULT_PORT+PORT_RANGE} 端口都被占用，请手动指定：")
         print("  python serve.py --port 9000")
-        input("按回车退出…")
         return 1
 
     socketserver.TCPServer.allow_reuse_address = True

@@ -346,36 +346,46 @@ async function checkVersion(){
 
 /* ---------- 启动 ---------- */
 async function boot(){
+  // 数据缺失（首次部署/容器空库）不算错误：页面照常出来，引导用户点「同步上游」
+  const bust = '?t=' + Date.now();
   try{
-    // 用时间戳防缓存，确保拿到最新抓取结果
-    const bust = '?t=' + Date.now();
     const [rRec, rMeta, rStatus] = await Promise.all([
       fetch('data/records.json' + bust),
       fetch('data/meta.json' + bust).catch(() => null),
       fetch('data/status.json' + bust).catch(() => null)
     ]);
-    if (!rRec.ok) throw new Error('records.json 读取失败 HTTP ' + rRec.status);
-    DATA = await rRec.json();
+    if (rRec.ok){
+      const d = await rRec.json();
+      if (Array.isArray(d)) DATA = d;
+    }
     if (rMeta && rMeta.ok) { try { META = await rMeta.json(); } catch(e){} }
     if (rStatus && rStatus.ok) { try { STATUS = await rStatus.json(); } catch(e){} }
-    if (!Array.isArray(DATA) || !DATA.length) throw new Error('数据为空');
+  }catch(e){ /* 网络异常按空数据处理 */ }
 
-    initUI();
-    $('boot').style.display = 'none';
-    ['top','panel','result'].forEach(id => $(id).style.display = '');
-    apply();
+  initUI();
+  $('boot').style.display = 'none';
+  ['top','panel','result'].forEach(id => $(id).style.display = '');
+  apply();
+  if (!DATA.length){
+    showFirstRunBanner();
+  } else {
     showStatusBanner();
-    checkVersion();
-  }catch(e){
-    $('boot').innerHTML =
-      '<div class="err"><b>数据载入失败</b><br><br>' +
-      esc(e.message) + '<br><br>' +
-      '请确认：<br>' +
-      '1. <code>data/records.json</code> 与 <code>index.html</code> 在同一目录下的 <code>data</code> 文件夹里<br>' +
-      '2. 已运行过一次 <code>fetch.py</code>（或双击「更新数据.bat」）<br>' +
-      '3. 本页面通过「打开查询界面.bat」打开（直接双击 html 会被浏览器拦截本地读取）' +
-      '</div>';
   }
+  checkVersion();
+}
+
+/* 首次部署/空库：引导完成授权抓取 */
+function showFirstRunBanner(){
+  document.querySelectorAll('.banner').forEach(x => x.remove());
+  const wrap = $('result');
+  const div = document.createElement('div');
+  div.className = 'banner warn';
+  div.innerHTML =
+    '<b>还没有数据</b>' +
+    '<span>点右上角「<b>同步上游</b>」→ 页面给出 WPS 授权链接 → ' +
+    '在手机/电脑浏览器打开并确认登录 → 数据自动抓取（约 1~2 分钟，5400+ 条 + 封面），' +
+    '之后每 6 小时自动同步</span>';
+  wrap.insertBefore(div, wrap.firstChild);
 }
 
 /* ---------- 状态横幅：凭证失效 / 抓取失败 ---------- */
