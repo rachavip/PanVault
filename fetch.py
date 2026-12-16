@@ -274,12 +274,22 @@ def check_auth():
                 force=True)
             return None
         st = json.loads(raw)
-        if not isinstance(st, dict) or "token_valid" not in st:
+        if not isinstance(st, dict):
             log(f"  [诊断] 凭证校验返回异常结构：{raw[:200]!r}（按未知处理）", force=True)
             return None
-        ok = bool(st.get("token_valid"))
+        # 字段兼容：CLI 不同版本/平台返回字段不同——
+        #   Windows 实测：token_valid；Linux 容器实测（NAS）："authenticated"
+        #   {"authenticated": false, "token": ""}，退出码 0（2026-12-16 实锤）
+        if "token_valid" in st:
+            ok = bool(st.get("token_valid"))
+        elif "authenticated" in st:
+            ok = bool(st.get("authenticated"))
+        else:
+            log(f"  [诊断] 凭证校验返回结构无凭证字段：{raw[:200]!r}（按未知处理）",
+                force=True)
+            return None
         if not ok:
-            log(f"  [诊断] 凭证确认失效 token_valid=false", force=True)
+            log("  [诊断] 凭证确认失效（未登录或已过期）", force=True)
         return ok
     except Exception as e:
         log(f"  [诊断] 凭证校验异常：{e!r}（按未知处理）", force=True)

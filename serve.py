@@ -197,7 +197,12 @@ def quick_auth_probe():
     try:
         st = json.loads(raw)
         if isinstance(st, dict):
-            tv = st.get("token_valid")
+            # 字段兼容：Windows 返回 token_valid；Linux 容器实测返回
+            # {"authenticated": false, "token": ""}（rc=0，2026-12-16 实锤）
+            if "token_valid" in st:
+                tv = st.get("token_valid")
+            else:
+                tv = st.get("authenticated")
             if tv is True:
                 return "ok"
             if tv is False:
