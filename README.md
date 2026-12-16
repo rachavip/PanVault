@@ -6,20 +6,11 @@
 
 ## 部署方式：docker-compose（官方镜像）
 
-镜像由 GitHub Actions 在推送后自动构建并发布到 GHCR，NAS 上只需要 compose 文件，不需要源码。仓库里**不含任何数据**，首次启动容器自动全量拉取（资源归档 11 张表 + 最近更新），之后每 6 小时自动增量同步。
+镜像由 GitHub Actions 在推送后自动构建并发布到 GHCR，NAS 上只需要 compose 文件，不需要源码。仓库里**不含任何数据**。
 
-### 1. 获取金山文档凭证
+**凭证：不需要配置任何 token / .env 文件。** 页面永远先出来，点「同步上游」按提示授权即可（见下）。
 
-电脑端安装 kdocs-cli 后运行：
-
-```bash
-kdocs-cli auth login        # 浏览器扫码授权
-kdocs-cli auth status       # 查看凭证状态
-```
-
-把 Token 复制下来（也可从金山文档网页后台的「金山文档 Skill」页面获取）。
-
-### 2. 准备 compose 文件
+### 1. 准备 compose 文件
 
 ```bash
 mkdir -p /vol1/1000/docker/panvault
@@ -27,23 +18,20 @@ cd /vol1/1000/docker/panvault
 curl -fsSL -o docker-compose.yml https://raw.githubusercontent.com/rachavip/PanVault/main/docker-compose.yml
 ```
 
-在同级创建 `.env`，填入：
+> 国内 NAS 直连 ghcr.io 会超时，compose 默认走实测可用的加速线路 `ghcr.chenby.cn`（匿名拉取，免登录）。
 
-```
-KDOCS_TOKEN=你的Token
-```
-
-### 3. 启动
+### 2. 启动
 
 ```bash
-docker compose pull && docker compose up -d
+docker compose up -d
 ```
 
-首次启动约 1~2 分钟（自动拉取 5000+ 条资源 + 下载封面），完成后浏览器访问：
+### 3. 首次授权 + 抓数据（网页里完成，约 1 分钟）
 
-```
-http://服务器IP:8765/index.html
-```
+1. 浏览器打开 `http://服务器IP:8765`——页面立刻就能出来（空表 + 提示横幅）
+2. 点右上角「**同步上游**」（或横幅里的「扫码登录」按钮）
+3. 页面会给出一个 **WPS 授权链接**，在任意浏览器（手机/电脑都行）打开并确认登录
+4. token 自动存进容器的 `./data/kdocs/`，随后自动抓取全部数据（约 1~2 分钟），之后每 6 小时自动同步
 
 手机连同一网络即可访问，界面已做移动端适配。
 
@@ -64,7 +52,7 @@ docker compose pull           # 拉取新镜像（代码更新后）
 docker compose pull && docker compose up -d
 ```
 
-容器重建后 entrypoint 检测到 `data/records.json` 已存在，**不会重复拉取**，服务直接起来。数据在 `./data` 卷里，容器随便重建不丢。容器内置 6 小时自动同步上游金山文档，新资源自动进来。
+数据在 `./data` 卷里，容器随便重建不丢。容器内置 6 小时自动同步上游金山文档，新资源自动进来。
 
 ## 数据存储
 
@@ -75,20 +63,20 @@ docker compose pull && docker compose up -d
 
 ## 凭证过期
 
-Token 有效期约 7~30 天。失效后同步会报错，刷新 `.env` 里的 `KDOCS_TOKEN` 再 `docker-compose up -d` 即可。
+Token 有效期约 7~30 天。失效后同步会报错并出现「扫码登录」横幅，**再点一次授权链接确认即可**，token 会自动更新，无需改任何配置文件。
 
 ## 目录结构
 
 ```
 ├── Dockerfile            # 镜像定义（python:3.12-slim + kdocs-cli）
-├── docker-compose.yml    # 部署编排（拉 GHCR 官方镜像）
-├── entrypoint.sh         # 容器入口（首次拉数据 + 常驻服务）
+├── docker-compose.yml    # 部署编排（加速线路拉镜像，无需任何凭证配置）
+├── entrypoint.sh         # 容器入口（直接常驻服务，页面先出来）
 ├── fetch.py              # 抓取器（上游同步 + SQLite + 封面下载）
-├── serve.py              # HTTP 服务（界面 + 同步 API + 定时任务）
+├── serve.py              # HTTP 服务（界面 + 登录链接捕获 + 定时任务）
 ├── index.html            # 查询界面
 ├── version.json          # 唯一版本源（每次推送 +0.1）
 ├── .github/workflows/    # Actions：源码检查 + 镜像自动构建发布
-└── data/                 # 数据卷（git 不入库，首次启动自动生成）
+└── data/                 # 数据卷（git 不入库，含授权后的凭证存储 data/kdocs/）
 ```
 
 ## 无 Docker 的本机部署

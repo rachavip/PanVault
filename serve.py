@@ -16,6 +16,7 @@
 import http.server
 import json
 import os
+import re
 import shutil
 import socket
 import socketserver
@@ -52,8 +53,9 @@ PORT_RANGE = 20          # 8765 被占用时依次尝试后续端口
 # ---- 上游同步状态（一次只允许一个同步任务） ----
 _sync = {
     "running": False,
-    "phase": "idle",        # idle | running | ok | auth_required | error
+    "phase": "idle",        # idle | running | login | ok | auth_required | error
     "message": "",
+    "login_url": None,      # 扫码登录授权链接（容器/远程场景：网页里点开确认）
     "started": None,
     "ended": None,
     "after_mtime": None,
@@ -180,34 +182,59 @@ def probe_cli():
     return out
 
 
-def do_login():
-    """在本进程内触发 WPS 扫码登录（会弹出浏览器）。
+_LOGIN_URL_RE = re.compile(r"https?://[^\s'\"<>]+")
 
-    登录成功后 token 自动存进系统密钥链，随后本轮会自动继续抓取——
-    用户的诉求就是「凭证过期我自己扫码，扫完它自己接着干」。
+
+def do_login():
+    """触发 WPS 扫码登录，并抓取 CLI 打印的授权链接。
+
+    本机（Windows）：CLI 自己会弹浏览器，和以前一样。
+    容器（NAS）：没有浏览器，CLI 会把授权链接打到 stdout——这里实时读出来
+    放进 _sync['login_url']，网页横幅渲染成可点链接，用户在任意设备的
+    浏览器里打开确认即可（云端回调，CLI 轮询拿到 token 后自动保存）。
     """
     _slog("开始扫码登录")
     try:
-        p = subprocess.run([KDOCS_CLI_PATH, "auth", "login",
-                            "--oauth-timeout", "600000"],
-                           stdin=subprocess.DEVNULL, capture_output=True,
-                           text=True, encoding="utf-8", errors="replace",
-                           timeout=660, creationflags=CREATE_NO_WINDOW)
-        out = (p.stdout or "") + (p.stderr or "")
-        _slog(f"登录退出码 {p.returncode} 输出 {out[-300:]!r}")
-        return p.returncode == 0
+        p = subprocess.Popen(
+            [KDOCS_CLI_PATH, "auth", "login", "--oauth-timeout", "600000"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+            errors="replace", creationflags=CREATE_NO_WINDOW)
     except Exception as e:
-        _slog(f"登录异常 {e!r}")
+        _slog(f"登录启动异常 {e!r}")
         return False
+
+    def _pump():
+        """实时读子进程输出：提取授权链接；读完管道防止子进程阻塞。"""
+        for line in p.stdout:
+            if not _sync.get("login_url"):
+                m = _LOGIN_URL_RE.search(line)
+                if m and "wps.cn" in m.group(0):
+                    url = m.group(0)
+                    with _sync_lock:
+                        _sync["login_url"] = url
+                        _sync["message"] = "点击链接打开 WPS 授权页，确认登录（电脑/手机都行）…"
+                    _slog(f"已捕获授权链接")
+
+    t = threading.Thread(target=_pump, daemon=True)
+    t.start()
+    try:
+        rc = p.wait(timeout=660)          # 10 分钟扫码 + 缓冲
+    except subprocess.TimeoutExpired:
+        p.kill()
+        rc = None
+        _slog("登录等待超时(660s)")
+    t.join(timeout=3)
+    _slog(f"登录结束 rc={rc} 捕获链接={bool(_sync.get('login_url'))}")
+    return rc == 0
 
 
 def login_worker():
     """后台线程：扫码登录 → 成功后立刻同步一次。"""
-    # running=True 占住通道：登录期间不让定时线程和用户再点同步插进来
     with _sync_lock:
         _sync.update(running=True, phase="login",
-                     message="请在弹出的浏览器窗口用手机扫码登录…",
-                     started=time.time(), ended=None)
+                     message="正在获取 WPS 授权链接…",
+                     login_url=None, started=time.time(), ended=None)
     ok = do_login()
     if not ok:
         with _sync_lock:

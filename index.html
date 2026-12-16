@@ -632,7 +632,15 @@ async function pollSync(){
     }
     if (s.phase === 'login'){
       setSyncBtn('同步中…', true);
-      showSyncToast('请在弹出的浏览器窗口用手机扫码登录…', 'info');
+      if (s.login_url){
+        // 容器/远程部署：没有本机浏览器，链接直接给出来，点开确认即可
+        showSyncToast(
+          '📝 打开 <a href="' + esc(s.login_url) + '" target="_blank" rel="noopener" ' +
+          'style="color:#7db4ff;word-break:break-all;text-decoration:underline">WPS 授权页</a>' +
+          ' 并确认登录（手机/电脑都行），成功后自动继续抓取…', 'info');
+      } else {
+        showSyncToast(esc(s.message || '正在获取 WPS 授权链接…'), 'info');
+      }
       return;
     }
     clearInterval(syncTimer); syncTimer = null;

@@ -1,24 +1,26 @@
-# 资源仓库查询系统 · docker-compose 部署
-# 镜像由 GitHub Actions 在推送后自动构建并发布到 GHCR，NAS 上只需：
+# PanVault（盘仓）· docker-compose 部署
+#
+# 用法（NAS 上两行）：
 #   docker compose pull && docker compose up -d
-# 首次启动自动拉取全部数据（空库 → 自动 fetch），之后每 6 小时自动同步。
+#
+# 凭证：**不需要配置任何 token / .env**。
+#   页面永远先出来 → 点「同步上游」→ 网页直接给出 WPS 授权链接
+#   → 在任意浏览器（手机/电脑）打开并确认登录 → token 自动存进
+#   ./data/kdocs/ → 自动抓取数据，之后每 6 小时自动同步。
+#
+# 数据全部持久化在宿主机 data/ 目录，容器重建不丢。
 
 services:
   panvault:
-    # 国内 NAS 拉不动 ghcr.io 时，把 image 换成下面的加速线路（已实测可匿名拉取）：
-    #   ghcr.chenby.cn/rachavip/panvault:latest
-    image: ghcr.io/rachavip/panvault:latest
+    # 国内 NAS 直连 ghcr.io 会超时，默认用实测可匿名拉取的加速线路；
+    # 直连正常的网络可改回 ghcr.io/rachavip/panvault:latest
+    image: ghcr.chenby.cn/rachavip/panvault:latest
     container_name: panvault
     ports:
       - "8765:8765"
-    environment:
-      # 金山文档凭证（必填，否则首次拉取会失败）
-      # 获取：电脑端 kdocs-cli auth status 查看，写入同目录 .env 文件的 KDOCS_TOKEN=...
-      # KINGSOFT_DOCS_TOKEN 是 kdocs-cli 官方支持的环境变量（优先级高于密钥链，
-      # 容器里没有系统密钥链，走环境变量最稳）
-      KINGSOFT_DOCS_TOKEN: ${KDOCS_TOKEN}
     volumes:
-      # 数据持久化：records.json / resources.db / covers 都在宿主机 data/ 下
-      # 容器重建（docker compose up -d）数据不丢
+      # 查询数据（records.json / resources.db / covers）
       - ./data:/app/data
+      # WPS 凭证持久化：扫码登录成功后 token 存这里，容器重建不丢
+      - ./data/kdocs:/root/.kdocs-cli
     restart: unless-stopped
