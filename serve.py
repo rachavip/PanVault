@@ -118,9 +118,11 @@ def _sync_worker():
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         # QUIET=True：日志只进 fetch.log，不刷屏
-        # NO_LOGIN=False：凭证确认失效时由界面引导用户扫码（见下方 err 分支）
+        # NO_LOGIN=True：凭证失效时**不在 fetch 内部阻塞弹登录**（容器里没人看
+        #   docker 日志，链接会永远出不来）——快速返回 auth_required 状态，
+        #   由下方分支自动转入网页扫码 login_worker，链接渲染到界面上
         mod.QUIET = True
-        mod.NO_LOGIN = False
+        mod.NO_LOGIN = True
 
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
@@ -153,7 +155,10 @@ def _sync_worker():
                 _sync["message"] = f"同步完成：{tot} 条，耗时 {meta.get('elapsed_sec', '?')}s"
         elif kind == "auth_required":
             _sync["phase"] = "auth_required"
-            _sync["message"] = "WPS 凭证已过期：双击「重新登录.bat」扫码，之后点同步即可恢复"
+            _sync["message"] = "尚未授权或凭证已过期：正在获取 WPS 扫码链接…"
+            _slog("凭证缺失/失效，自动转入网页扫码登录")
+            # 网页化设计：点「同步上游」→ 没凭证 → 界面直接出扫码授权链接
+            threading.Thread(target=login_worker, daemon=True).start()
         else:
             _sync["phase"] = "error"
             _sync["message"] = (status.get("message")
@@ -239,7 +244,7 @@ def login_worker():
     if not ok:
         with _sync_lock:
             _sync.update(running=False, phase="auth_required", ended=time.time(),
-                         message="扫码未完成或超时。可再点一次「扫码登录」。")
+                         message="扫码未完成或超时。请再点一次「同步上游」获取新的授权链接。")
         _slog("扫码登录失败")
         return
     _slog("扫码登录成功，继续同步")

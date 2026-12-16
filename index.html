@@ -635,11 +635,8 @@ async function pollSync(){
   try{
     const r = await fetch('/api/sync-status?t=' + Date.now());
     const s = await r.json();
-    if (s.running){
-      setSyncBtn('同步中…', true);
-      showSyncToast('正在从上游抓取数据，约 10~80 秒…', 'info');
-      return;
-    }
+    // 注意：login 阶段 running 也是 true，必须先判 login 再判 running，
+    // 否则授权链接永远被「正在抓取」提示盖住（NAS 实测踩坑）
     if (s.phase === 'login'){
       setSyncBtn('同步中…', true);
       if (s.login_url){
@@ -651,6 +648,11 @@ async function pollSync(){
       } else {
         showSyncToast(esc(s.message || '正在获取 WPS 授权链接…'), 'info');
       }
+      return;
+    }
+    if (s.running){
+      setSyncBtn('同步中…', true);
+      showSyncToast(esc(s.message || '正在从上游抓取数据，约 10~80 秒…'), 'info');
       return;
     }
     clearInterval(syncTimer); syncTimer = null;
