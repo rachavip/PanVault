@@ -5,6 +5,8 @@
 
 services:
   panvault:
+    # 国内 NAS 拉不动 ghcr.io 时，把 image 换成下面的加速线路（已实测可匿名拉取）：
+    #   ghcr.chenby.cn/rachavip/panvault:latest
     image: ghcr.io/rachavip/panvault:latest
     container_name: panvault
     ports:
