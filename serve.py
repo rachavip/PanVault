@@ -109,6 +109,16 @@ def _sync_worker():
     rc = 1
     err = ""
 
+    # ---- 凭证快查：容器里明确无凭证时，不进抓取流程（会逐表磨超时），
+    #      直接转网页扫码授权（用户设计：点同步 → 检查凭证 → 出扫码链接）----
+    if quick_auth_probe() == "none":
+        _slog("凭证探测：无可用凭证，跳过抓取，直接转网页扫码授权")
+        with _sync_lock:
+            _sync.update(running=False, phase="auth_required", ended=time.time(),
+                         message="尚未授权：正在获取 WPS 扫码链接…")
+        threading.Thread(target=login_worker, daemon=True).start()
+        return
+
     try:
         import contextlib
         import importlib.util
@@ -117,12 +127,13 @@ def _sync_worker():
         spec = importlib.util.spec_from_file_location("_fetch_mod", FETCH_PY)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        # QUIET=True：日志只进 fetch.log，不刷屏
-        # NO_LOGIN=True：凭证失效时**不在 fetch 内部阻塞弹登录**（容器里没人看
-        #   docker 日志，链接会永远出不来）——快速返回 auth_required 状态，
-        #   由下方分支自动转入网页扫码 login_worker，链接渲染到界面上
+        # QUIET=True：凭证确认失效时走 fetch 的静默分支——只写 auth_required
+        #   状态就返回，**不**在 fetch 内部阻塞弹登录（容器里链接出不来）
+        # NO_LOGIN=False：保留凭证检查（True 会完全跳过检查硬抓，容器没凭证
+        #   时逐表磨 180s 超时——就是「一直正在抓取」的根因，已实测）
+        # 无凭证/失效的统一出口：下方 auth_required 分支自动转网页扫码
         mod.QUIET = True
-        mod.NO_LOGIN = True
+        mod.NO_LOGIN = False
 
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
@@ -164,6 +175,40 @@ def _sync_worker():
             _sync["message"] = (status.get("message")
                                 or err or f"抓取失败（rc={rc}），已保留上次数据")
     _slog(f"完成 phase={_sync['phase']} msg={_sync['message']}")
+
+
+def quick_auth_probe():
+    """凭证快查：ok=明确有效 / none=明确无凭证 / unknown=无法判定。
+
+    背景（NAS 实测）：容器里没有任何凭证时，fetch.py 的 check_auth 无法把
+    auth status 的返回明确归类（算「无法判定」→ 放行抓取），于是每张表的
+    CLI 调用都磨到 180s 超时，界面永远卡「正在抓取」。这里在进抓取流程前
+    先快速分类，明确无凭证就直接转网页扫码，不进抓取。
+    """
+    try:
+        p = subprocess.run(
+            [KDOCS_CLI_PATH, "auth", "status", "--verify"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=45, stdin=subprocess.DEVNULL,
+            creationflags=CREATE_NO_WINDOW)
+    except Exception:
+        return "unknown"
+    raw = (p.stdout or "") + (p.stderr or "")
+    try:
+        st = json.loads(raw)
+        if isinstance(st, dict):
+            tv = st.get("token_valid")
+            if tv is True:
+                return "ok"
+            if tv is False:
+                return "none"
+    except Exception:
+        pass
+    # Linux 容器：失败且零输出 ≈ 没登录（Windows 上同样现象另有含义——
+    # nohup 启动进程的 stdio 异常，不能当无凭证，按 unknown 保守处理）
+    if os.name == "posix" and p.returncode != 0 and not raw.strip():
+        return "none"
+    return "unknown"
 
 
 def probe_cli():
