@@ -11,8 +11,10 @@ services:
       - "8765:8765"
     environment:
       # 金山文档凭证（必填，否则首次拉取会失败）
-      # 获取：电脑端 kdocs-cli auth login 后 kdocs-cli auth status 查看
-      KDOCS_TOKEN: ${KDOCS_TOKEN}
+      # 获取：电脑端 kdocs-cli auth status 查看，写入同目录 .env 文件的 KDOCS_TOKEN=...
+      # KINGSOFT_DOCS_TOKEN 是 kdocs-cli 官方支持的环境变量（优先级高于密钥链，
+      # 容器里没有系统密钥链，走环境变量最稳）
+      KINGSOFT_DOCS_TOKEN: ${KDOCS_TOKEN}
     volumes:
       # 数据持久化：records.json / resources.db / covers 都在宿主机 data/ 下
       # 容器重建（docker compose up -d）数据不丢

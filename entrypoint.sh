@@ -5,11 +5,11 @@
 set -e
 cd /app
 
-# ---- 0. 凭证：若 docker-compose.yml 里配了 KDOCS_TOKEN，直接写入 ----
-#    （容器里没有系统密钥链，用环境变量传 token 最省事）
-if [ -n "$KDOCS_TOKEN" ]; then
-  echo "$KDOCS_TOKEN" | kdocs-cli auth set-token -
-  echo "✓ 已载入金山凭证（KDOCS_TOKEN）"
+# ---- 0. 凭证：由 docker-compose.yml 注入 KINGSOFT_DOCS_TOKEN 环境变量 ----
+#    （kdocs-cli 官方支持该环境变量，优先级高于密钥链；容器里无密钥链服务，
+#     走环境变量最稳，无需任何 auth 子命令）
+if [ -z "$KINGSOFT_DOCS_TOKEN" ]; then
+  echo "⚠ 未设置 KINGSOFT_DOCS_TOKEN：请在 compose 同目录 .env 里配置 KDOCS_TOKEN=..."
 fi
 
 # ---- 1. 首次启动：数据为空 → 自动全量拉取一次 ----
