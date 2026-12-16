@@ -397,11 +397,17 @@ def call_cli(sheet_id, page_token=None, link_id=None):
 
     obj = json.loads(out)
 
+    # 响应结构兼容：Windows 版 CLI 把 records/page_token 放顶层，
+    # Linux 版（2.6.13）多包一层 data —— 统一拆包后再取（实测踩坑）
+    data = obj.get("data") if isinstance(obj, dict) else None
+    src = data if isinstance(data, dict) else obj
+
     # kdocs-cli 的错误也走 stdout（带 code/message）
-    if isinstance(obj, dict) and obj.get("code") and not obj.get("records"):
+    if isinstance(obj, dict) and obj.get("code") \
+            and not (obj.get("records") or src.get("records")):
         raise RuntimeError(f"接口报错 code={obj.get('code')} msg={obj.get('message')}")
 
-    recs = obj.get("records") or []
+    recs = obj.get("records") or src.get("records") or []
     # fields 可能是 JSON 字符串，统一解析成 dict
     parsed = []
     for r in recs:
@@ -414,7 +420,7 @@ def call_cli(sheet_id, page_token=None, link_id=None):
         if isinstance(f, dict):
             parsed.append(f)
 
-    return parsed, obj.get("page_token")
+    return parsed, obj.get("page_token") or src.get("page_token")
 
 
 def fetch_sheet(sheet_id, name, link_id=None):
@@ -480,7 +486,10 @@ def fetch_recent():
                                    "body": body}, ensure_ascii=False)],
             timeout=180)
         obj = json.loads((out_raw or "").strip())
-        for r in (obj.get("records") or []):
+        # 兼容 Linux 版 CLI 的 data 包裹结构（同 call_cli，实测踩坑）
+        _d = obj.get("data") if isinstance(obj, dict) else None
+        _src = _d if isinstance(_d, dict) else obj
+        for r in (_src.get("records") or []):
             f = r.get("fields")
             if isinstance(f, str):
                 try:
