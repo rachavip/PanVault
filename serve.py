@@ -333,15 +333,26 @@ def start_login():
     return True
 
 
-def start_sync(src="all"):
-    """触发一次上游同步；已有任务在跑则返回 False。src: all/kingshan1/feishu1"""
+def start_sync(src="all", force=False):
+    """触发一次上游同步；已有任务在跑返回 "busy"。
+
+    今天已确认金山接口配额用尽且未 force 时返回 "quota"（界面会提示，
+    再点一次同步按钮即强制执行）。src: all/kingshan1/kingshan2/feishu1
+    """
+    if not force and src in ("all", "kingshan1", "kingshan2"):
+        try:
+            import fetch
+            if fetch._quota_dead_today():
+                return "quota"
+        except Exception:
+            pass
     with _sync_lock:
         if _sync["running"]:
-            return False
+            return "busy"
         _sync["phase"] = "running"     # 占位，防并发
         _sync["running"] = True
     threading.Thread(target=_sync_worker, args=(src,), daemon=True).start()
-    return True
+    return "ok"
 
 
 # ================= 手动添加资源（界面一键粘贴入库） =================
@@ -1258,7 +1269,11 @@ def auto_loop():
                 _slog("定时抓取开始")
                 _write_last_auto()   # 先记账再跑，卡死/重启也不会重复
                 try:
-                    start_sync()
+                    r = start_sync()
+                    if r == "quota":
+                        _slog("定时抓取跳过：金山接口今日配额已用尽")
+                    elif r == "busy":
+                        _slog("定时抓取跳过：已有同步在跑")
                 except Exception as e:
                     _slog(f"定时抓取启动失败 {e!r}")
         time.sleep(AUTO_INTERVAL_HOURS * 3600)
@@ -1317,16 +1332,25 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             })
             return
         if path == "/api/sync":
-            # src=all|kingshan1|feishu1，缺省 all（一键同步所有上游）
+            # src=all|kingshan1|kingshan2|feishu1，缺省 all（一键同步所有上游）
+            # force=1 表示用户明确要求跳过配额提示强行同步（第二次点击）
             qs = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
             src = (qs.get("src") or ["all"])[0]
             if src not in ("all", "kingshan1", "kingshan2", "feishu1"):
                 src = "all"
-            started = start_sync(src)
+            force = (qs.get("force") or ["0"])[0] in ("1", "true")
+            started = start_sync(src, force=force)
+            if started == "quota":
+                self.send_json({
+                    "started": False, "running": _sync["running"], "quota": True,
+                    "message": "今天已确认金山接口调用次数用尽（次日 08:00 恢复），"
+                               "同步大概率白跑，数据会沿用上次结果。确实要再试，请再点一次同步",
+                })
+                return
             self.send_json({
-                "started": started,
+                "started": started == "ok",
                 "running": _sync["running"],
-                "message": "已开始同步" if started else "同步正在进行中，请稍候",
+                "message": "已开始同步" if started == "ok" else "同步正在进行中，请稍候",
             })
             return
         super().do_GET()

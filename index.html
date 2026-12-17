@@ -888,6 +888,7 @@ const SYNC_LABEL = {
   all:       '一键同步全部',
 };
 let syncTimer = null;
+let quotaBlocked = false;   /* 今天已确认金山接口配额用尽：首次点击只提示，再点强制同步 */
 
 function setSyncBusy(busy){
   Object.entries(SYNC_BTNS).forEach(([k, b]) => {
@@ -1018,11 +1019,21 @@ async function pollSync(){
 Object.entries(SYNC_BTNS).forEach(([src, b]) => {
   b.addEventListener('click', async () => {
     if (b.disabled) return;
+    /* 今天已确认配额用尽：第一次点击给出提示，再点一次才真正强制同步 */
+    const force = quotaBlocked ? '&force=1' : '';
+    quotaBlocked = false;
     setSyncBusy(true);
     showSyncToast('已开始同步：' + SYNC_LABEL[src] + '…', 'info');
     try{
-      const r = await fetch('/api/sync?src=' + src + '&t=' + Date.now());
+      const r = await fetch('/api/sync?src=' + src + force + '&t=' + Date.now());
       const j = await r.json();
+      if (j.quota){
+        quotaBlocked = true;
+        setSyncBusy(false);
+        showSyncToast('⚠ ' + esc(j.message || '今日接口配额已用尽'), 'err');
+        hideToast(15000);
+        return;
+      }
       if (!j.started && !j.running){
         setSyncBusy(false);
         showSyncToast('✗ ' + esc(j.message || '无法启动同步'), 'err');

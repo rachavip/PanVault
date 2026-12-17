@@ -126,6 +126,36 @@ STATUS_PATH = os.path.join(DATA_DIR, "status.json")
 LOG_PATH = os.path.join(DATA_DIR, "fetch.log")
 DB_PATH = os.path.join(DATA_DIR, "resources.db")   # SQLite 数据库（主存储）
 COVER_DIR = os.path.join(DATA_DIR, "covers")       # 封面图本地缓存
+QUOTA_PATH = os.path.join(DATA_DIR, "_kdocs_quota.json")   # 当日金山接口配额用尽记录
+
+
+def _is_quota_err(e):
+    """金山开放接口当日免费次数用尽（429001）/频繁限流（429002）。"""
+    es = str(e)
+    return ("次数已用尽" in es) or ("429001" in es) or ("429002" in es)
+
+
+def _mark_quota_dead():
+    """记录今天配额已用尽：后续手动同步先提示，自动同步直接跳过。"""
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(QUOTA_PATH, "w", encoding="utf-8") as f:
+            json.dump({"date": datetime.now().strftime("%Y-%m-%d"),
+                       "reset": "次日 08:00"}, f, ensure_ascii=False)
+    except Exception:
+        pass
+
+
+def _quota_dead_today():
+    try:
+        with open(QUOTA_PATH, encoding="utf-8") as f:
+            d = json.load(f) or {}
+        return d.get("date") == datetime.now().strftime("%Y-%m-%d")
+    except Exception:
+        return False
+
+
+QUOTA_MSG = "金山接口今日调用次数已用尽（次日 08:00 恢复）"
 
 # sheet_id : 板块名  —— 顺序即界面展示顺序
 SHEETS = [
@@ -1019,6 +1049,24 @@ def _run(t0, src="all"):
 
     source_stat = {}      # 每个上游的同步结果，写进 meta 供界面提示
 
+    # ---- 金山接口配额预检（金山1/金山2 同一账号、共用免费次数）----
+    # 今天已确认过用尽 → 本轮直接全部沿用，一个请求都不发；
+    # 没确认过 → 先发一个最小请求探一下，配额不够几秒内结束，不空跑几分钟。
+    quota_dead = False
+    if src in ("all", "kingshan1", "kingshan2"):
+        if _quota_dead_today():
+            quota_dead = True
+            log(f"  ⏸ 今天已确认{QUOTA_MSG}，本轮直接沿用上次数据（预检跳过）", force=True)
+        else:
+            try:
+                call_cli(SHEETS[0][0], None)      # 只拉第 1 页，成本极小
+            except Exception as e:
+                if _is_quota_err(e) and "次数已用尽" in str(e):
+                    quota_dead = True
+                    _mark_quota_dead()
+                    log(f"  ⏸ 同步前预检：{QUOTA_MSG}，本轮全部沿用上次数据", force=True)
+                # 其他异常（网络抖动等）不拦截，交给正常抓取流程的重试
+
     # ================= 源 1：金山1（资源归档 + 最近更新） =================
     archive = None        # None = 本轮没跑成，合并时沿用上次数据
     recent = None
@@ -1026,7 +1074,6 @@ def _run(t0, src="all"):
         records = []          # 扁平记录，供界面用
         failed = []
         reused = []
-        quota_dead = False    # 金山接口当日配额用尽 → 剩余表全部沿用上次数据
 
         for idx, (sid, name) in enumerate(SHEETS, 1):
             # 配额用尽：剩余表不再请求（反正都是同样的错），全部沿用上次数据
@@ -1047,12 +1094,11 @@ def _run(t0, src="all"):
                     break
                 except Exception as e:
                     log(f"  ✗ [{name}] 第 {attempt} 轮失败：{e}", force=True)
-                    es = str(e)
-                    if ("次数已用尽" in es) or ("429001" in es):
+                    if _is_quota_err(e):
                         # 当日配额耗尽要到明早才恢复，冷却重试只是白烧时间
                         quota_dead = True
-                        log("    ⏸ 接口今日配额已用尽（次日 08:00 恢复），停止重试，"
-                            "其余表沿用上次数据", force=True)
+                        _mark_quota_dead()
+                        log(f"    ⏸ {QUOTA_MSG}，停止重试，其余表沿用上次数据", force=True)
                         break
                     if attempt < SHEET_TRIES:
                         log(f"    冷却 {SHEET_COOLDOWN}s 后重试整表", force=True)
@@ -1105,12 +1151,16 @@ def _run(t0, src="all"):
 
             # ---- 抓「最近更新」（独立的一张表，资源归档里没有这些新条目）----
             # 失败不致命：回填上次的最近更新数据，保证合并结果不缺这块。
-            try:
-                time.sleep(SHEET_GAP_SEC)
-                recent = fetch_recent()
-            except Exception as e:
-                log(f"  ! [金山1]「最近更新」抓取失败：{e}（回填上次数据）", force=True)
+            if quota_dead:
+                log(f"  ⏸ {QUOTA_MSG}，「最近更新」沿用上次数据", force=True)
                 recent = None
+            else:
+                try:
+                    time.sleep(SHEET_GAP_SEC)
+                    recent = fetch_recent()
+                except Exception as e:
+                    log(f"  ! [金山1]「最近更新」抓取失败：{e}（回填上次数据）", force=True)
+                    recent = None
 
             if recent is None:
                 recent = prev_recent or []
@@ -1122,11 +1172,14 @@ def _run(t0, src="all"):
             detail = f"归档 {len(archive)} + 最近更新 {len(recent)}"
             if reused:
                 detail += f"，{len(reused)} 张表沿用上次"
+            if quota_dead:
+                detail += f"；{QUOTA_MSG}，本轮预检后提前结束"
             source_stat["金山1"] = {
                 "ok": not failed, "fresh": True,
                 "count": len(archive) + len(recent),
                 "detail": detail,
                 **({"error": f"板块无数据：{'、'.join(failed)}"} if failed else {}),
+                **({"quota": True} if quota_dead else {}),
             }
     else:
         source_stat["金山1"] = {
@@ -1162,7 +1215,14 @@ def _run(t0, src="all"):
 
     # ================= 源 3：金山2（影视类 9 个子表） =================
     ks2 = None
-    if src in ("all", "kingshan2"):
+    if quota_dead and src in ("all", "kingshan2"):
+        log(f"  ⏸ {QUOTA_MSG}，金山2 跳过（沿用上次数据）", force=True)
+        ks2 = prev_ks2 or []
+        source_stat["金山2"] = {
+            "ok": False, "fresh": False, "count": len(ks2),
+            "detail": f"{QUOTA_MSG}，沿用上次数据", "error": QUOTA_MSG,
+        }
+    elif src in ("all", "kingshan2"):
         try:
             ks2 = fetch_kingshan2()
         except Exception as e:
@@ -1244,10 +1304,13 @@ def _run(t0, src="all"):
     # ---- 下载封面（仅「最近更新」有封面字段）----
     # 放在合并后：按链接 hash 命名，用同样的 hash 做本地缓存判断，
     # 已下载过的跳过，不会每次同步都重新拉 140 张图。
-    try:
-        download_covers(records)
-    except Exception as e:
-        log(f"  ! 封面下载整体失败（不影响数据入库）：{e}", force=True)
+    if quota_dead:
+        log(f"  ⏸ {QUOTA_MSG}，本轮跳过封面下载（下次配额恢复后自动补）", force=True)
+    else:
+        try:
+            download_covers(records)
+        except Exception as e:
+            log(f"  ! 封面下载整体失败（不影响数据入库）：{e}", force=True)
 
     # ---- 套用用户在界面里的手动编辑（user_edits.json 覆盖层）----
     # 必须在重分类和封面下载之后：界面里改的板块/标签/名称/封面永远赢，
@@ -1337,7 +1400,10 @@ def _run(t0, src="all"):
 
     # 有上游失败时仍算 ok（本地数据不残缺），但把哪个源出问题写清楚
     bad = [f"{k}：{v['error']}" for k, v in source_stat.items() if v.get("error")]
-    if bad:
+    if quota_dead and src in ("all", "kingshan1", "kingshan2"):
+        write_status("ok", f"同步结束：{QUOTA_MSG}，本轮已尽快停止，"
+                       f"数据沿用上次成功结果（共 {total} 条）。明天 08:00 后再同步即可")
+    elif bad:
         write_status("ok", f"同步完成：{total} 条；部分上游沿用旧数据 —— {'；'.join(bad)}")
     else:
         write_status("ok", f"抓取成功：{total} 条，耗时 {elapsed}s")
