@@ -662,6 +662,268 @@ def api_edit_record(d):
     return {"ok": True, "record": rec, "message": f"已保存修改（同步不覆盖）"}
 
 
+def api_import_xlsx(d):
+    """导入之前导出的备份，还原/合并进盘仓。
+
+    接受两种文件（前端按扩展名传 base64，这里按内容识别）：
+      · 纯 Excel：「全部资源」表（板块/资源名称/网盘链接/网盘平台/标签/更新日期/来源），
+        「最近更新」表按链接回补简介
+      · 完整备份 zip：Excel + covers/ 封面图 + user_edits.json——封面解回 data/covers/
+        并按链接哈希（与下载封面同一规则）自动挂回对应记录
+    按网盘链接去重：库内已有的跳过不动，其余全部还原。
+    """
+    b64 = (d.get("b64") or "")
+    if "," in b64:
+        b64 = b64.split(",", 1)[1]
+    if not b64:
+        return {"ok": False, "message": "没有收到文件内容"}
+    import base64
+    import hashlib
+    import io
+    import zipfile
+    try:
+        raw = base64.b64decode(b64)
+    except Exception as e:
+        return {"ok": False, "message": f"文件内容解析失败（{e}）"}
+
+    covers_restored = 0
+    xlsx_bytes = raw
+    # xlsx 本身也是 zip 容器（PK 魔数），不能只看魔数：优先按扩展名判断，
+    # 无扩展名信息时用内容特征兜底（xlsx 内必有 xl/ 成员，备份包里有 covers/）。
+    fname = (d.get("name") or "").lower()
+    if fname.endswith(".zip") or (
+            raw[:4] == b"PK\x03\x04" and not fname.endswith(".xlsx")
+            and b"xl/" not in raw[:4096]):
+        if raw[:4] != b"PK\x03\x04":
+            return {"ok": False, "message": "备份包文件不完整或已损坏"}
+        try:
+            z = zipfile.ZipFile(io.BytesIO(raw))
+        except Exception as e:
+            return {"ok": False, "message": f"备份包无法解压（{e}）"}
+        names = z.namelist()
+        xl = [n for n in names if n.lower().endswith(".xlsx")]
+        if not xl:
+            return {"ok": False,
+                    "message": "备份包里没有 Excel 清单，不是盘仓导出的备份包"}
+        cdir = os.path.join(DATA_DIR, "covers")
+        os.makedirs(cdir, exist_ok=True)
+        for n in names:
+            base = os.path.basename(n)
+            if base and n != "user_edits.json" and \
+                    base.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
+                with open(os.path.join(cdir, base), "wb") as f:
+                    f.write(z.read(n))
+                covers_restored += 1
+        if "user_edits.json" in names:                 # 用户编辑覆盖层原样还原
+            try:
+                with open(os.path.join(DATA_DIR, "user_edits.json"), "wb") as f:
+                    f.write(z.read("user_edits.json"))
+            except Exception:
+                pass
+        xlsx_bytes = z.read(xl[0])
+
+    try:
+        from openpyxl import load_workbook
+        wb = load_workbook(io.BytesIO(xlsx_bytes),
+                           read_only=True, data_only=True)
+    except Exception as e:
+        return {"ok": False,
+                "message": f"无法解析 Excel（{e}）——请用「下载 Excel」导出的原文件"}
+    if "全部资源" not in wb.sheetnames:
+        return {"ok": False,
+                "message": "表里没有「全部资源」工作表，不是盘仓导出的完整清单"}
+
+    # 「最近更新」表：链接 → 简介（全部资源表没有简介列）
+    intro_by_url = {}
+    if "最近更新" in wb.sheetnames:
+        rows = wb["最近更新"].iter_rows(values_only=True)
+        hdr = [str(c or "").strip() for c in next(rows, [])]
+        ix = {h: i for i, h in enumerate(hdr)}
+        iu, ii = ix.get("网盘链接"), ix.get("简介")
+        if iu is not None and ii is not None:
+            for row in rows:
+                u = str(row[iu] or "").strip() if row[iu] else ""
+                if u:
+                    intro_by_url[u] = str(row[ii] or "").strip()
+
+    rows = wb["全部资源"].iter_rows(values_only=True)
+    hdr = [str(c or "").strip() for c in next(rows, [])]
+    ix = {h: i for i, h in enumerate(hdr)}
+    if "资源名称" not in ix or "网盘链接" not in ix:
+        return {"ok": False, "message": "「全部资源」表头缺少 资源名称/网盘链接 列"}
+    ib = ix.get("板块")
+    iu, iname = ix["网盘链接"], ix["资源名称"]
+    ip, it = ix.get("网盘平台"), ix.get("标签")
+    idd, isrc = ix.get("更新日期"), ix.get("来源")
+
+    def cell(row, k):
+        i = ix.get(k)
+        return str(row[i]).strip() if i is not None and row[i] else ""
+
+    cdir = os.path.join(DATA_DIR, "covers")
+
+    imported = []
+    for row in rows:
+        u, n = cell(row, "网盘链接"), cell(row, "资源名称")
+        if not u or not n:
+            continue
+        rec = {
+            "b": cell(row, "板块") or "其他资料",
+            "n": n[:120],
+            "u": u,
+            "p": cell(row, "网盘平台"),
+            "t": cell(row, "标签"),
+            "d": cell(row, "更新日期")[:10],
+            "s": intro_by_url.get(u, ""),
+        }
+        src = cell(row, "来源")
+        if src and src != "资源归档":      # 归档行本就无 src 键，保持一致
+            rec["src"] = src
+        # 封面：文件名 = 链接 md5 前 12 位（与 download_covers/手动添加同规则），
+        # 本地已有该图就挂上——备份包导入时封面即随包还原
+        h = hashlib.md5(u.encode("utf-8")).hexdigest()[:12]
+        if os.path.exists(os.path.join(cdir, h + ".jpg")):
+            rec["cov_path"] = f"/covers/{h}.jpg"
+        imported.append(rec)
+    wb.close()
+    if not imported:
+        return {"ok": False, "message": "清单里没有有效数据行（需含资源名称和网盘链接）"}
+
+    with _add_lock:
+        if _sync["running"]:
+            return {"ok": False, "message": "上游同步进行中，请等同步完成后再导入"}
+        if _fetch_lock_busy():
+            return {"ok": False, "message": "抓取任务运行中，请稍后再试"}
+        records = _read_json(RECORDS_PATH) or []
+        have = {(r.get("u") or "").strip() for r in records}
+        added, skipped = 0, 0
+        for r in imported:
+            if r["u"] in have:
+                skipped += 1
+                continue
+            records.append(r)
+            have.add(r["u"])
+            added += 1
+        if not added:
+            return {"ok": True, "added": 0, "skipped": skipped,
+                    "total": len(records),
+                    "message": f"清单里 {skipped} 条全部已存在，没有新增"}
+
+        # 原子写 records.json
+        tmp = RECORDS_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(records, f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, RECORDS_PATH)
+
+        # SQLite 全量重建（量大时比逐行插更稳，与同步流程同一函数）
+        try:
+            import fetch
+            fetch.save_to_db(records, time.strftime("%Y-%m-%d %H:%M:%S"))
+        except Exception as e:
+            _slog(f"import-xlsx 数据库重建失败：{e}")
+
+        # meta 统计重算（与手动添加同一套逻辑）
+        try:
+            from collections import Counter
+            meta_p = os.path.join(DATA_DIR, "meta.json")
+            meta = _read_json(meta_p) or {}
+            cnt = Counter(r.get("b") or "未分类" for r in records)
+            meta["total"] = len(records)
+            meta["boards"] = [{"name": n, "count": c} for n, c in cnt.most_common()]
+            tc = Counter()
+            for r in records:
+                parts = [x.strip() for x in (r.get("t") or "").replace("；", ";")
+                         .replace("，", ";").replace("、", ";").split(";") if x.strip()]
+                if not parts:
+                    tc["未分类"] += 1
+                for x in parts:
+                    tc[x] += 1
+            meta["tags"] = dict(tc.most_common(80))
+            meta["fetched_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            mtmp = meta_p + ".tmp"
+            with open(mtmp, "w", encoding="utf-8") as f:
+                json.dump(meta, f, ensure_ascii=False, separators=(",", ":"))
+            os.replace(mtmp, meta_p)
+        except Exception as e:
+            _slog(f"import-xlsx meta 重算失败：{e}")
+
+    _slog(f"Excel 导入：新增 {added}，跳过重复 {skipped}，封面 {covers_restored} 张，总数 {len(records)}")
+    msg = f"✓ 导入完成：新增 {added} 条"
+    if skipped:
+        msg += f"，跳过重复 {skipped} 条"
+    if covers_restored:
+        msg += f"，还原封面 {covers_restored} 张"
+    return {"ok": True, "added": added, "skipped": skipped,
+            "covers": covers_restored, "total": len(records), "message": msg}
+
+
+def api_check_link(d):
+    """网盘链接有效性检测（尽力而为）。
+
+    各网盘对未登录访问的反爬策略不同，无法 100% 判定，返回三档：
+      valid   —— 页面明确出现分享内容特征（提取码输入、文件列表等）
+      invalid —— 页面明确出现失效特征（取消分享/链接不存在/已过期等）
+      unknown —— 可达但无法判定（JS 渲染/反爬），给出人工确认建议
+    """
+    import urllib.request
+    import urllib.error
+
+    u = (d.get("u") or "").strip()
+    if not u or not re.match(r"^https?://", u, re.I):
+        return {"ok": False, "status": "unknown", "message": "链接为空或不是 http(s) 链接"}
+
+    body, final_url, code = b"", u, 0
+    try:
+        req = urllib.request.Request(u, headers={
+            "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                           "AppleWebKit/537.36 (KHTML, like Gecko) "
+                           "Chrome/131.0.0.0 Safari/537.36"),
+            "Accept-Language": "zh-CN,zh;q=0.9",
+        })
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            code = resp.getcode()
+            final_url = resp.geturl()
+            body = resp.read(200_000)
+    except urllib.error.HTTPError as e:
+        code = e.code
+        try:
+            body = e.read(200_000)
+        except Exception:
+            pass
+    except Exception as e:
+        return {"ok": True, "status": "unknown",
+                "http": 0,
+                "message": f"无法访问（{type(e).__name__}）：可能是网络问题，请直接点「打开」人工确认"}
+
+    text = body.decode("utf-8", "replace")
+    low = text.lower()
+
+    # 失效特征：各网盘失效页的常见文案
+    invalid_kw = ("已被取消", "已取消分享", "链接不存在", "链接已失效", "分享已失效",
+                  "已经失效", "分享不存在", "分享已过期", "已被删除", "文件不存在",
+                  "页面不存在", "链接错误", "分享的文件已经被取消", "你访问的页面不存在")
+    if any(k in text for k in invalid_kw):
+        return {"ok": True, "status": "invalid", "http": code,
+                "message": "✗ 疑似失效：页面提示分享已取消/不存在（也可能被网盘风控误判，可人工打开复核）"}
+
+    # 有效特征：提取码输入框、文件列表、转存按钮等
+    valid_kw = ("提取码", "访问码", "输入密码", "保存到网盘", "转存", "文件列表",
+                "file-list", "share-list", "pwd-input", "访问页面")
+    if any(k in text or k in low for k in valid_kw):
+        return {"ok": True, "status": "valid", "http": code,
+                "message": "✓ 有效：页面出现分享内容特征（提取码输入/文件列表）"}
+
+    # 平台 JS 渲染类（夸克/阿里等首屏是脚本壳）只能判断可达性
+    if code == 200:
+        return {"ok": True, "status": "unknown", "http": code,
+                "message": "？可达但无法自动确认（页面由脚本渲染）：建议点「打开」人工看一眼"}
+    if code in (403, 404, 410):
+        return {"ok": True, "status": "invalid", "http": code,
+                "message": f"✗ 疑似失效：服务器返回 {code}"}
+    return {"ok": True, "status": "unknown", "http": code,
+            "message": f"？无法判定（HTTP {code}）：建议点「打开」人工确认"}
+
+
 # ================= 电报采集管理（界面内登录 / 选群 / 采集，不用跑 py） =================
 # 凭据仍然只在本地：api_id/api_hash 写 data/tg_config.json（已 gitignore），
 # 登录态存 data/tg_session。界面流程：填 api_id/api_hash → 手机号 → 验证码
@@ -1002,6 +1264,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path in ("/download", "/download.xlsx"):
             self.send_xlsx(body=True)
             return
+        # /download-backup → 完整备份包（Excel + 封面图 + 用户编辑），导入可直接还原
+        if path in ("/download-backup", "/download-backup.zip"):
+            self.send_backup(body=True)
+            return
         # /api/sync   → 触发一次上游同步（POST 更合适，但 GET 也支持便于测试）
         # /api/sync-status → 查询同步进度
         if path == "/api/env":
@@ -1047,15 +1313,20 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if self.path.split("?")[0].rstrip("/") in ("/download", "/download.xlsx"):
             self.send_xlsx(body=False)
             return
+        if self.path.split("?")[0].rstrip("/") in ("/download-backup",
+                                                   "/download-backup.zip"):
+            self.send_backup(body=False)
+            return
         super().do_HEAD()
 
     def do_POST(self):
         """手动添加相关接口：
         /api/classify    → 智能预填建议（板块/机构标签/网盘推断），只建议不改数据
-        /api/manual-add  → 手动添加一条资源（链接必填，查重，写 records/db/meta）"""
+        /api/manual-add  → 手动添加一条资源（链接必填，查重，写 records/db/meta）
+        /api/import-xlsx → 导入「下载 Excel」导出的完整清单，还原/合并进盘仓"""
         path = self.path.split("?")[0].rstrip("/")
         if path not in ("/api/classify", "/api/manual-add", "/api/tg",
-                        "/api/edit-record"):
+                        "/api/edit-record", "/api/import-xlsx", "/api/check-link"):
             self.send_error(404, "not found")
             return
         try:
@@ -1072,6 +1343,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.send_json(api_tg(body))
         elif path == "/api/edit-record":
             self.send_json(api_edit_record(body))
+        elif path == "/api/import-xlsx":
+            self.send_json(api_import_xlsx(body))
+        elif path == "/api/check-link":
+            self.send_json(api_check_link(body))
         else:
             self.send_json(add_manual_record(body))
 
@@ -1129,6 +1404,52 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if body:
                 with open(path, "rb") as f:
                     shutil.copyfileobj(f, self.wfile)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def send_backup(self, body=True):
+        """完整备份包（zip）：Excel 清单 + 全部封面图 + 用户编辑覆盖层。
+        导入接口可直接吃这个包，封面按链接哈希自动挂回。"""
+        import io as _io
+        import zipfile
+        xlsx_p = os.path.join(DATA_DIR, "资源仓库_完整清单.xlsx")
+        if not os.path.exists(xlsx_p):
+            try:                      # 没有现成 Excel 就现生成一份
+                import fetch
+                fetch.export_xlsx(_read_json(RECORDS_PATH) or [],
+                                  _read_json(os.path.join(DATA_DIR, "meta.json"))
+                                  or {"boards": []})
+            except Exception:
+                pass
+        if not os.path.exists(xlsx_p):
+            self.send_error(404, "xlsx not generated yet")
+            return
+        try:
+            buf = _io.BytesIO()
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+                z.write(xlsx_p, "资源仓库_完整清单.xlsx")
+                cdir = os.path.join(DATA_DIR, "covers")
+                if os.path.isdir(cdir):
+                    for fn in sorted(os.listdir(cdir)):
+                        if fn.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
+                            z.write(os.path.join(cdir, fn), f"covers/{fn}")
+                ue = os.path.join(DATA_DIR, "user_edits.json")
+                if os.path.exists(ue):
+                    z.write(ue, "user_edits.json")
+            data = buf.getvalue()
+            stamp = time.strftime("%Y%m%d")
+            fname = f"panvault-backup-{stamp}.zip"
+            cn = f"盘仓完整备份_{stamp}.zip"
+            quoted = quote(cn)
+            disp = f'attachment; filename="{fname}"; filename*=UTF-8\'\'{quoted}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", disp)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if body:
+                self.wfile.write(data)
         except (BrokenPipeError, ConnectionResetError):
             pass
 

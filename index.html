@@ -271,8 +271,12 @@ tr.src-tg:hover{background:#e1f3f7}
       <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.73.5.5 5.73.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.23-1.28-5.23-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11 11 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.12 3.05.74.81 1.18 1.84 1.18 3.1 0 4.42-2.69 5.39-5.25 5.68.41.36.78 1.06.78 2.14 0 1.55-.01 2.8-.01 3.18 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.73 18.27.5 12 .5z"/></svg>
       <span>GitHub</span>
     </a>
+    <a class="btn" id="btnBackup" href="/download-backup"
+       title="下载完整备份包（zip）：Excel 清单 + 全部封面图 + 你的编辑记录。导入还原时封面会自动挂回，是备份/迁移到新电脑的完整形态">下载备份包</a>
     <a class="btn" id="btnXlsx" href="/download"
-       title="下载本地整理好的完整清单（全部资源 + 各板块分表 + 板块/平台/标签汇总 + 最近更新）。每次同步成功后自动重新生成，点这里拿到的永远是最新版">下载 Excel</a>
+       title="仅下载 Excel 清单（不含封面图）。要连封面一起备份请用「下载备份包」">下载 Excel</a>
+    <button class="btn" id="btnImport" title="导入备份包（zip，含封面）或纯 Excel 清单：按网盘链接去重，已有的跳过、没有的还原（含板块/标签/来源/简介/封面）">导入还原</button>
+    <input type="file" id="importFile" accept=".zip,.xlsx" style="display:none">
     <button class="btn ks1" id="btnSyncKS" title="从金山文档上游重新抓取（资源归档 5300+ 条 + 最近更新 + 封面，联网约 3 分钟）。凭证失效时会给出 WPS 授权链接">同步上游（金山1）</button>
     <button class="btn fs1" id="btnSyncFS" title="从飞书多维表格上游重新抓取（cunlove.cn 资源共建 · 数据表 7900+ 条，联网约 1 分钟）。上游疑似停更，但每次仍会照常抓">同步上游（飞书1）</button>
     <button class="btn ks2" id="btnSyncKS2" title="从金山文档影视类上游重新抓取（国剧/欧美剧/电影/纪录片等 9 张表）。上游已停更（2026/03/30），首次已拉全数据，之后同步保持更新检查">同步上游（金山2）</button>
@@ -329,7 +333,8 @@ tr.src-tg:hover{background:#e1f3f7}
       <button class="btn" id="btnReadClip" title="直接读取系统剪贴板内容填入上方文本框">读取剪贴板</button>
       <span id="parseHint" style="font-size:12px;color:var(--sub);flex:1"></span>
     </div>
-    <div class="mrow"><label>链接 *</label><input id="mUrl" placeholder="https://pan.quark.cn/s/…（必填）"></div>
+    <div class="mrow"><label>链接 *</label><input id="mUrl" placeholder="https://pan.quark.cn/s/…（必填）">
+      <button class="btn" id="mCheck" style="flex:none;margin-left:8px" title="检测该网盘链接是否有效：能判定的给出有效/失效结论，反爬严的网盘会提示人工确认">检测</button></div>
     <div class="mrow"><label>名称</label><input id="mName" placeholder="资源名称"></div>
     <div class="mrow"><label>提取码</label><input id="mPwd" placeholder="无则留空" style="flex:none;width:120px">
       <label style="width:44px">板块</label><select id="mBoard"></select></div>
@@ -410,7 +415,8 @@ tr.src-tg:hover{background:#e1f3f7}
   <div class="mbox">
     <h3>编辑资源</h3>
     <div class="hint">改完点「保存修改」。修改会写入常驻覆盖层，<b>上游同步、智能分类都不会覆盖</b>。想换封面：直接在弹窗里 <b>Ctrl+V 粘贴图片</b>。</div>
-    <div class="mrow"><label>链接</label><input id="eUrl" readonly style="color:var(--sub);background:#f6f7f9"></div>
+    <div class="mrow"><label>链接</label><input id="eUrl" readonly style="color:var(--sub);background:#f6f7f9">
+      <button class="btn" id="eCheck" style="flex:none;margin-left:8px" title="检测该网盘链接是否有效：能判定的给出有效/失效结论，反爬严的网盘会提示人工确认">检测</button></div>
     <div class="mrow"><label>名称</label><input id="eName"></div>
     <div class="mrow"><label>板块</label><select id="eBoard"></select>
       <label style="width:44px">网盘</label><select id="ePlat"></select></div>
@@ -549,6 +555,49 @@ async function boot(){
   }
   checkVersion();
 }
+
+/* ---------- 导入还原：备份包（zip 含封面）或纯 Excel 清单 → 按链接去重合并 ---------- */
+$('btnImport').addEventListener('click', () => $('importFile').click());
+$('importFile').addEventListener('change', () => {
+  const f = $('importFile').files[0];
+  if (!f) return;
+  if (f.size > 300 * 1024 * 1024){
+    alert('文件超过 300MB，请确认是盘仓导出的备份包');
+    $('importFile').value = '';
+    return;
+  }
+  const isZip = f.name.toLowerCase().endsWith('.zip');
+  if (!confirm('导入「' + f.name + '」？\n\n· 按 网盘链接 去重：已有的资源不动，没有的还原\n'
+      + (isZip ? '· zip 备份包：封面图和你的编辑记录会一并还原\n' : '· 纯 Excel：封面图不在 Excel 里，不参与还原\n')
+      + '· 不会删除任何现有数据')) {
+    $('importFile').value = '';
+    return;
+  }
+  const btn = $('btnImport');
+  btn.disabled = true;
+  const oldTxt = btn.textContent;
+  btn.textContent = '导入中…';
+  const rd = new FileReader();
+  rd.onload = async () => {
+    try{
+      const j = await postJSON('/api/import-xlsx', { b64: rd.result, name: f.name });
+      if (j.ok){
+        alert(j.message + '\n\n刷新页面后生效');
+        location.reload();
+      }else{
+        alert(j.message || '导入失败');
+        btn.disabled = false;
+        btn.textContent = oldTxt;
+      }
+    }catch(e){
+      alert('导入请求失败：' + e.message);
+      btn.disabled = false;
+      btn.textContent = oldTxt;
+    }
+    $('importFile').value = '';
+  };
+  rd.readAsDataURL(f);
+});
 
 /* 首次部署/空库：引导完成授权抓取 */
 function showFirstRunBanner(){
@@ -1433,6 +1482,33 @@ $('eSave').addEventListener('click', async () => {
     eMsg('保存请求失败：' + err.message, 'err');
   }
   $('eSave').disabled = false;
+});
+
+/* ---------- 网盘链接有效性检测：手动添加 / 编辑弹窗共用 ---------- */
+async function checkPanLink(u, show){
+  if (!u || u.indexOf('http') !== 0){ show('请先填写链接', 'err'); return; }
+  show('正在检测：' + u.slice(0, 60) + '…');
+  try{
+    const j = await postJSON('/api/check-link', { u: u });
+    show(j.message || '无结果', j.status === 'valid' ? 'ok' : (j.status === 'invalid' ? 'err' : ''));
+  }catch(e){
+    show('检测失败：' + e.message, 'err');
+  }
+}
+$('mCheck').addEventListener('click', () => {
+  const btn = $('mCheck');
+  btn.disabled = true;
+  /* 有效=绿、失效=红、未判定=中性灰（mMsg 只有红绿，直接写状态区） */
+  checkPanLink($('mUrl').value.trim(), (s, cls) => {
+    $('mMsg').textContent = s;
+    $('mMsg').className = cls || '';
+  }).finally(() => { btn.disabled = false; });
+});
+$('eCheck').addEventListener('click', () => {
+  const btn = $('eCheck');
+  btn.disabled = true;
+  checkPanLink($('eUrl').value.trim(), (s, cls) => eMsg(s, cls))
+    .finally(() => { btn.disabled = false; });
 });
 
 boot();
