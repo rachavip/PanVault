@@ -1300,7 +1300,9 @@ def auto_loop():
                         _slog("定时抓取跳过：已有同步在跑")
                 except Exception as e:
                     _slog(f"定时抓取启动失败 {e!r}")
-        time.sleep(AUTO_INTERVAL_HOURS * 3600)
+        # 每小时醒来查一次（而不是睡满 24h）：跨重启记账的时间戳可能
+        # 落在检查周期中间，睡满一天会错过到期点、实际间隔变成两天
+        time.sleep(3600)
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
