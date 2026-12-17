@@ -290,10 +290,10 @@ tr.src-tg:hover{background:#e1f3f7}
        title="仅下载 Excel 清单（不含封面图）。要连封面一起备份请用「导出备份」">下载 Excel</a>
     <button class="btn" id="btnImport" title="导入备份包（zip，含封面）或纯 Excel 清单：按网盘链接去重，已有的跳过、没有的还原（含板块/标签/来源/简介/封面）">导入还原</button>
     <input type="file" id="importFile" accept=".zip,.xlsx" style="display:none">
-    <button class="btn ks1" id="btnSyncKS" title="从金山文档上游重新抓取（资源归档 5300+ 条 + 最近更新 + 封面，联网约 3 分钟）。凭证失效时会给出 WPS 授权链接">同步上游（金山1）</button>
-    <button class="btn fs1" id="btnSyncFS" title="从飞书多维表格上游重新抓取（cunlove.cn 资源共建 · 数据表 7900+ 条，联网约 1 分钟）。上游疑似停更，但每次仍会照常抓">同步上游（飞书1）</button>
-    <button class="btn ks2" id="btnSyncKS2" title="从金山文档影视类上游重新抓取（国剧/欧美剧/电影/纪录片等 9 张表）。上游已停更（2026/03/30），首次已拉全数据，之后同步保持更新检查">同步上游（金山2）</button>
-    <button class="btn primary" id="btnSyncAll" title="一键同步所有上游源（金山1 + 飞书1 + 金山2）。哪个源失败会明确提示，失败的源沿用上次数据，绝不丢">一键同步全部</button>
+    <button class="btn ks1" id="btnSyncKS" title="从金山文档抓取：资料归档 11 表 + 最近更新 + 封面（消耗配额较多，约半天免费额度）。资料类变化少，日常不必天天拉——自动任务每天只拉「最近更新」、每 7 天自动刷一次归档。想立刻刷归档时再点这个">同步上游（金山1）</button>
+    <button class="btn fs1" id="btnSyncFS" title="飞书1 上游已停更（2026-01 后无新数据），自动同步已不再拉取；手动点也基本没有新内容，仅在怀疑有补录时才需要">同步上游（飞书1）</button>
+    <button class="btn ks2" id="btnSyncKS2" title="金山2 影视类上游已停更（2026-01 后无新数据），自动同步已不再拉取；手动点也基本没有新内容，仅在怀疑有补录时才需要">同步上游（金山2）</button>
+    <button class="btn primary" id="btnSyncAll" title="一键同步所有上游（金山1 归档+最近更新 + 飞书1 + 金山2）。注意：飞书1/金山2 已停更，拉了也没有新内容、白耗当日配额——日常想手动更新，点「同步上游（金山1）」就够（含最近更新）">一键同步全部</button>
     <button class="btn manual" id="btnManual" title="手动添加单个资源：粘贴分享文本自动识别链接/提取码/名称，智能建议板块与标签。链接必填，其余可改">＋ 手动添加</button>
     <button class="btn" id="btnTG" title="电报采集：界面内登录 Telegram、勾选要采集的群组/频道、后台采集并自动入库，无需运行脚本">⚡ 电报采集</button>
     <button class="btn" id="btnCheck" title="批量检测当前列表已显示资源的网盘链接是否有效：✅有效 / ❌失效 / ❓待确认（反爬严的网盘无法自动判定）。想检测更多，先点「加载更多」再检测；检测中再点一次可停止">🔗 链接检测</button>
@@ -927,9 +927,14 @@ function fmtElapsed(sec){
 function fmtClock(ts){
   try{ return new Date(ts * 1000).toLocaleTimeString('zh-CN', {hour12:false}); }catch(e){ return ''; }
 }
+const SYNC_TIP = '自动同步策略：每天只拉「最近更新」（唯一活跃源，最省配额），' +
+  '每 7 天自动刷一次资料归档；飞书1/金山2 已停更不再自动拉';
 function setSyncStat(s){
   const el = $('syncStat');
   if (!el) return;
+  const fullTxt = (typeof s.full_days === 'number')
+    ? '；距上次资料归档全量 ' + s.full_days + ' 天' + (s.full_days >= 7 ? '（已到期，下轮自动刷归档）' : '')
+    : '';
   if (s && (s.running || s.phase === 'login')){
     el.style.display = '';
     el.className = 'sync-stat run';
@@ -941,12 +946,13 @@ function setSyncStat(s){
     el.className = 'sync-stat ok';
     el.textContent = '✅ 上次同步 ' + fmtClock(s.ended);
     el.title = (s.message || '同步完成') +
-      (s.started ? '（耗时 ' + fmtElapsed(s.ended - s.started) + '）' : '');
+      (s.started ? '（耗时 ' + fmtElapsed(s.ended - s.started) + '）' : '') +
+      fullTxt + '。' + SYNC_TIP;
   } else if (s && (s.phase === 'error' || s.phase === 'auth_required') && s.ended){
     el.style.display = '';
     el.className = 'sync-stat bad';
     el.textContent = '⚠ 上次同步异常 ' + fmtClock(s.ended);
-    el.title = s.message || '同步异常';
+    el.title = (s.message || '同步异常') + '。' + SYNC_TIP;
   } else {
     el.style.display = 'none';
   }

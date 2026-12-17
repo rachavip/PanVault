@@ -112,7 +112,7 @@ def _sync_worker(src="all"):
 
     # ---- 凭证快查（属于金山1/金山2）：容器里明确无凭证时，不进抓取流程
     #      （会逐表磨超时），直接转网页扫码授权 ----
-    if src in ("all", "kingshan1", "kingshan2") and quick_auth_probe() == "none":
+    if src in ("all", "kingshan1", "kingshan2", "recent") and quick_auth_probe() == "none":
         _slog("凭证探测：无可用凭证，跳过抓取，直接转网页扫码授权")
         with _sync_lock:
             _sync.update(running=False, phase="auth_required", ended=time.time(),
@@ -337,9 +337,9 @@ def start_sync(src="all", force=False):
     """触发一次上游同步；已有任务在跑返回 "busy"。
 
     今天已确认金山接口配额用尽且未 force 时返回 "quota"（界面会提示，
-    再点一次同步按钮即强制执行）。src: all/kingshan1/kingshan2/feishu1
+    再点一次同步按钮即强制执行）。src: all/kingshan1/kingshan2/feishu1/recent
     """
-    if not force and src in ("all", "kingshan1", "kingshan2"):
+    if not force and src in ("all", "kingshan1", "kingshan2", "recent"):
         try:
             import fetch
             if fetch._quota_dead_today():
@@ -1233,7 +1233,19 @@ def api_tg(d):
 # ---- 内置定时抓取：服务开着就自动更新（不再依赖单独的后台调度进程） ----
 AUTO_INTERVAL_HOURS = 24     # 抓取间隔（小时）：每天最多自动同步一次
 AUTO_FIRST_DELAY_MIN = 2     # 启动后首次抓取延迟（分钟）
+AUTO_DAILY_SRC = "recent"    # 每天自动只拉「最近更新」（1~2 个请求，配额最省）
+AUTO_FULL_INTERVAL_DAYS = 7  # 每 7 天自动刷一次资料归档（金山1 全量，含最近更新）
 AUTO_LAST_PATH = os.path.join(DATA_DIR, "_last_auto_sync")   # 上次自动同步时间戳（跨重启）
+AUTO_FULL_PATH = os.path.join(DATA_DIR, "_last_full_ok")     # 上次资料归档全量成功（fetch.py 记账）
+
+
+def _read_ts(path):
+    """读时间戳文件（不存在/损坏返回 0.0）。"""
+    try:
+        with open(path) as f:
+            return float(f.read().strip())
+    except Exception:
+        return 0.0
 
 
 def _read_last_auto():
@@ -1255,8 +1267,15 @@ def _write_last_auto():
 
 
 def auto_loop():
-    """定时抓取线程。每天最多自动同步一次；手动点「同步上游」随时可用、不受影响。"""
-    _slog(f"定时抓取已启动：每 {AUTO_INTERVAL_HOURS} 小时一次（每天最多一次），"
+    """定时抓取线程。每天最多自动同步一次；手动点「同步上游」随时可用、不受影响。
+
+    省配额策略（按各上游实际更新频率分配）：
+    - 日常（每天）：只拉「最近更新」一张表（1~2 个请求）——唯一还在活跃更新的源
+    - 每 7 天：自动刷一次资料归档（金山1 全量，含最近更新）
+    - 金山2/飞书1 已停更，自动任务不再拉取（数据沿用上次，手动按钮仍可用）
+    """
+    _slog(f"定时抓取已启动：每天一次轻量同步（仅最近更新），"
+          f"每 {AUTO_FULL_INTERVAL_DAYS} 天自动刷资料归档；"
           f"首次 {AUTO_FIRST_DELAY_MIN} 分钟后")
     time.sleep(AUTO_FIRST_DELAY_MIN * 60)
     while True:
@@ -1266,10 +1285,15 @@ def auto_loop():
             with _sync_lock:
                 busy = _sync["running"]
             if not busy:
-                _slog("定时抓取开始")
+                full_days = (time.time() - _read_ts(AUTO_FULL_PATH)) / 86400
+                full_due = full_days >= AUTO_FULL_INTERVAL_DAYS
+                src = "kingshan1" if full_due else AUTO_DAILY_SRC
+                mode_txt = (f"资料归档全量（距上次 {full_days:.0f} 天）"
+                            if full_due else "轻量模式（仅最近更新）")
+                _slog(f"定时抓取开始：{mode_txt}")
                 _write_last_auto()   # 先记账再跑，卡死/重启也不会重复
                 try:
-                    r = start_sync()
+                    r = start_sync(src)
                     if r == "quota":
                         _slog("定时抓取跳过：金山接口今日配额已用尽")
                     elif r == "busy":
@@ -1317,7 +1341,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             })
             return
         if path == "/api/sync-status":
-            self.send_json(_sync)
+            st = dict(_sync)
+            # 距上次资料归档全量成功的天数（前端提示「该刷归档了」用）
+            ts = _read_ts(AUTO_FULL_PATH)
+            st["full_days"] = round((time.time() - ts) / 86400, 1) if ts else None
+            self.send_json(st)
             return
         if path == "/api/probe":
             # 诊断：本进程能否正常调用 kdocs-cli（排查环境故障用）
@@ -1332,11 +1360,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             })
             return
         if path == "/api/sync":
-            # src=all|kingshan1|kingshan2|feishu1，缺省 all（一键同步所有上游）
+            # src=all|kingshan1|kingshan2|feishu1|recent，缺省 all（一键同步所有上游）
             # force=1 表示用户明确要求跳过配额提示强行同步（第二次点击）
             qs = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
             src = (qs.get("src") or ["all"])[0]
-            if src not in ("all", "kingshan1", "kingshan2", "feishu1"):
+            if src not in ("all", "kingshan1", "kingshan2", "feishu1", "recent"):
                 src = "all"
             force = (qs.get("force") or ["0"])[0] in ("1", "true")
             started = start_sync(src, force=force)

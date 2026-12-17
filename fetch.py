@@ -126,6 +126,7 @@ STATUS_PATH = os.path.join(DATA_DIR, "status.json")
 LOG_PATH = os.path.join(DATA_DIR, "fetch.log")
 DB_PATH = os.path.join(DATA_DIR, "resources.db")   # SQLite 数据库（主存储）
 COVER_DIR = os.path.join(DATA_DIR, "covers")       # 封面图本地缓存
+FULL_OK_PATH = os.path.join(DATA_DIR, "_last_full_ok")   # 上次资料归档全量成功的时间戳
 QUOTA_PATH = os.path.join(DATA_DIR, "_kdocs_quota.json")   # 当日金山接口配额用尽记录
 
 
@@ -993,8 +994,8 @@ def main(src="all"):
     log(f"开始抓取资源仓库（源：{src}）", force=True)
 
     # ---- 前置检查：脚本存在 + 凭证有效（失效则扫码）----
-    # 凭证属于金山1/金山2（都走 kdocs-cli）；飞书走 lark-cli 自己的登录态
-    if src in ("all", "kingshan1", "kingshan2") and not os.path.exists(KDOCS_CLI):
+    # 凭证属于金山1/金山2（都走 kdocs-cli，recent 轻量模式也走）；飞书走 lark-cli 自己的登录态
+    if src in ("all", "kingshan1", "kingshan2", "recent") and not os.path.exists(KDOCS_CLI):
         log(f"✗ 找不到 kdocs-cli：{KDOCS_CLI}", force=True)
         write_status("error", f"找不到 kdocs-cli：{KDOCS_CLI}")
         return 2
@@ -1013,8 +1014,8 @@ def main(src="all"):
 def _run(t0, src="all"):
     """实际抓取流程（已持有锁）。每个源独立容错：失败的源沿用上次数据，
     成功的源正常更新，绝不因为一个上游挂掉而丢另一个源的数据。"""
-    # 金山1/金山2 凭证检查（飞书走 lark-cli 自己的登录态，失败按源报错）
-    if src in ("all", "kingshan1", "kingshan2") and not ensure_auth():
+    # 金山1/金山2/recent 凭证检查（飞书走 lark-cli 自己的登录态，失败按源报错）
+    if src in ("all", "kingshan1", "kingshan2", "recent") and not ensure_auth():
         return 3
 
     os.makedirs(DATA_DIR, exist_ok=True)
@@ -1053,7 +1054,7 @@ def _run(t0, src="all"):
     # 今天已确认过用尽 → 本轮直接全部沿用，一个请求都不发；
     # 没确认过 → 先发一个最小请求探一下，配额不够几秒内结束，不空跑几分钟。
     quota_dead = False
-    if src in ("all", "kingshan1", "kingshan2"):
+    if src in ("all", "kingshan1", "kingshan2", "recent"):
         if _quota_dead_today():
             quota_dead = True
             log(f"  ⏸ 今天已确认{QUOTA_MSG}，本轮直接沿用上次数据（预检跳过）", force=True)
@@ -1181,6 +1182,31 @@ def _run(t0, src="all"):
                 **({"error": f"板块无数据：{'、'.join(failed)}"} if failed else {}),
                 **({"quota": True} if quota_dead else {}),
             }
+    elif src == "recent":
+        # 轻量模式：只拉「最近更新」一张表（1~2 个请求，配额最省）。
+        # 资料归档/金山2/飞书1 全部沿用上次数据——归档变化少，影视/飞书上游已停更。
+        if quota_dead:
+            recent = prev_recent or []
+            log(f"  ⏸ {QUOTA_MSG}，「最近更新」沿用上次数据", force=True)
+        else:
+            try:
+                recent = fetch_recent()
+            except Exception as e:
+                log(f"  ! [金山1]「最近更新」抓取失败：{e}（回填上次数据）", force=True)
+                recent = None
+            if recent is None:
+                recent = prev_recent or []
+                if recent:
+                    log(f"  ! [金山1] 沿用上次「最近更新」{len(recent)} 条", force=True)
+        archive_count = sum(len(v) for v in prev_by_board.values())
+        source_stat["金山1"] = {
+            "ok": True, "fresh": True,
+            "count": len(recent),
+            "detail": (f"轻量模式：最近更新 {len(recent)} 条"
+                       f"（归档 {archive_count} 条沿用上次，最省配额）"),
+            **({"quota": True} if quota_dead else {}),
+        }
+        log(f"  [轻量] 「最近更新」{len(recent)} 条，归档/金山2/飞书沿用上次", force=True)
     else:
         source_stat["金山1"] = {
             "ok": True, "fresh": False,
@@ -1255,7 +1281,7 @@ def _run(t0, src="all"):
     if ks2 is None:
         ks2 = prev_ks2
     # 历史最近更新只在金山本轮真正抓过时才作为独立组（否则与 recent 重复）
-    history = prev_recent if (src in ("all", "kingshan1") and recent is not prev_recent) else []
+    history = prev_recent if (src in ("all", "kingshan1", "recent") and recent is not prev_recent) else []
 
     # 电报1：tg_fetch.py 的采集结果（data/tg_links.json）。文件存在就用最新，
     # 没有/损坏时沿用上次记录，都不存在则视为未启用该源。
@@ -1398,9 +1424,18 @@ def _run(t0, src="all"):
     except Exception as e:
         log(f"  ! Excel 导出跳过：{e}")
 
+    # ---- 资料归档全量成功记账（供自动任务判断「距上次全量多久」）----
+    # 条件：本轮跑的是归档且真抓到了新数据（不是沿用）——手动全量、自动全量都算
+    if src in ("all", "kingshan1") and archive is not None and not quota_dead:
+        try:
+            with open(FULL_OK_PATH, "w") as f:
+                f.write(str(time.time()))
+        except Exception:
+            pass
+
     # 有上游失败时仍算 ok（本地数据不残缺），但把哪个源出问题写清楚
     bad = [f"{k}：{v['error']}" for k, v in source_stat.items() if v.get("error")]
-    if quota_dead and src in ("all", "kingshan1", "kingshan2"):
+    if quota_dead and src in ("all", "kingshan1", "kingshan2", "recent"):
         write_status("ok", f"同步结束：{QUOTA_MSG}，本轮已尽快停止，"
                        f"数据沿用上次成功结果（共 {total} 条）。明天 08:00 后再同步即可")
     elif bad:
@@ -1520,7 +1555,8 @@ def export_xlsx(records, meta):
 
 
 if __name__ == "__main__":
-    # 用法：python fetch.py [--src all|kingshan1|feishu1]，默认全部源
+    # 用法：python fetch.py [--src all|kingshan1|kingshan2|feishu1|recent]，默认全部源
+    # recent = 轻量模式：只拉「最近更新」，归档/金山2/飞书沿用上次数据（最省配额）
     _src = "all"
     if "--src" in sys.argv:
         _i = sys.argv.index("--src")
