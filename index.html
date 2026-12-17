@@ -93,13 +93,13 @@ body{
 .chip:hover{border-color:var(--brand);color:var(--brand)}
 .chip.on{background:var(--brand);border-color:var(--brand);color:#fff;font-weight:600}
 .chip .c{opacity:.75;font-size:12.5px;font-weight:600;margin-left:4px}
-/* 「最近更新」胶囊：跟随金山1蓝色系，固定排在所有板块之前 */
+/* 「最近更新」筛选胶囊：淡色版（淡蓝底 + 蓝字 + 浅描边），固定排在所有板块之前 */
 .chip.nwchip{
-  background:var(--new-soft);border-color:var(--new-line);color:var(--new-deep);
+  background:var(--brand-soft);border-color:#c9d4f5;color:var(--brand);
   font-weight:650;
 }
-.chip.nwchip:hover{border-color:var(--new);color:var(--new)}
-.chip.nwchip.on{background:#2843ad;border-color:#2843ad;color:#fff}
+.chip.nwchip:hover{border-color:var(--new);color:var(--new);background:#e2eaff}
+.chip.nwchip.on{background:var(--brand);border-color:var(--brand);color:#fff}
 .chip.nwchip .c{opacity:.85}
 /* ---------- 结果区 ---------- */
 .wrap{padding:18px 24px 60px;max-width:1400px;margin:0 auto}
@@ -297,6 +297,14 @@ tr.src-tg:hover{background:#e1f3f7}
 <div class="panel" style="display:none" id="panel">
   <input type="search" id="q" placeholder="搜索资源名称 / 标签 / 链接…（回车立即搜）">
   <select id="fp"><option value="">全部网盘</option></select>
+  <select id="fck" title="按链接检测结果筛选（先用「🔗 链接检测」跑完当前列表，这里才有数据）">
+    <option value="">全部检测结果</option>
+    <option value="valid">只看 ✅ 有效</option>
+    <option value="invalid">只看 ❌ 失效</option>
+    <option value="unknown">只看 ❓ 待确认</option>
+    <option value="checked">已检测过的</option>
+    <option value="notinvalid">排除 ❌ 失效</option>
+  </select>
   <select id="sort">
     <option value="new">最新优先（最近更新在前）</option>
     <option value="def">默认顺序（板块内）</option>
@@ -732,12 +740,20 @@ function apply(){
   const board = activeChip ? (activeChip.dataset.b || '') : '';
   const srcFilter = activeChip ? (activeChip.dataset.src || '') : '';
   const plat = $('fp').value;
+  const ckf = $('fck').value;
   const sort = $('sort').value;
 
   filtered = DATA.filter(r => {
     if (board && (r.b || '未分类') !== board) return false;
     if (srcFilter && r.src !== srcFilter) return false;
     if (plat && (r.p || '未标注') !== plat) return false;
+    if (ckf){
+      /* 按链接检测结果筛选：结果只存本地 localStorage，未检测过的行不算 */
+      const st = r.u && checkResults[r.u] ? checkResults[r.u].s : '';
+      if (ckf === 'checked'){ if (!st) return false; }
+      else if (ckf === 'notinvalid'){ if (st === 'invalid') return false; }
+      else if (st !== ckf) return false;
+    }
     if (kw){
       const hay = ((r.n||'') + ' ' + (r.t||'') + ' ' + (r.u||'') + ' ' + (r.b||'') +
                    ' ' + (r.s||'')).toLowerCase();
@@ -840,11 +856,13 @@ $('q').addEventListener('keydown', e => {
   if (e.key === 'Enter'){ clearTimeout(timer); apply(); }
 });
 $('fp').addEventListener('change', apply);
+$('fck').addEventListener('change', apply);
 $('sort').addEventListener('change', apply);
 $('btnMore').addEventListener('click', () => render(false));
 $('btnReset').addEventListener('click', () => {
   $('q').value = '';
   $('fp').value = '';
+  $('fck').value = '';
   $('sort').value = 'new';
   document.querySelectorAll('#chips .chip').forEach((c,i) => c.classList.toggle('on', i === 0));
   apply();
