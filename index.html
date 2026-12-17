@@ -33,11 +33,12 @@ body{
 .brand h1{font-size:19px;margin:0;font-weight:700;letter-spacing:.3px}
 .top .stat{color:var(--sub);font-size:13.5px}
 .top .stat b{color:var(--txt);font-weight:700;font-size:14px}
-.top .right{margin-left:auto;display:flex;gap:8px;align-items:center}
+.top .right{margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
 .btn{
   font:inherit;font-size:14px;font-weight:550;padding:8px 16px;border-radius:8px;
   border:1px solid var(--line);background:#fff;color:var(--txt);cursor:pointer;
   text-decoration:none;display:inline-flex;align-items:center;gap:6px;
+  flex:none;white-space:nowrap;
 }
 .btn:hover{border-color:var(--brand);color:var(--brand)}
 .btn.primary{background:var(--brand);border-color:var(--brand);color:#fff}
@@ -119,6 +120,11 @@ td.no{color:var(--sub);font-variant-numeric:tabular-nums;width:50px;font-size:13
 /* 双击 # 序号可编辑该行资源：悬停给一点视觉提示 */
 td.no.editable{cursor:pointer;user-select:none}
 td.no.editable:hover{color:var(--brand);background:rgba(59,110,227,.08);border-radius:4px}
+/* 链接检测结果徽章：绿=有效 红=失效 灰=待确认 */
+.ck{display:inline-block;margin-left:8px;font-size:11.5px;line-height:1;padding:3px 8px;border-radius:10px;white-space:nowrap}
+.ck-ok{background:#e6f6ec;color:#1a7f37}
+.ck-bad{background:#fdeaea;color:#c0392b}
+.ck-unk{background:#eef1f5;color:var(--sub)}
 td.bd{width:96px;white-space:nowrap}
 td.bd span{background:var(--brand-soft);color:var(--brand);padding:3px 9px;border-radius:6px;font-size:12.5px;font-weight:650}
 /* 封面列：48x48 圆角缩略图，无封面显示浅灰占位 */
@@ -283,6 +289,7 @@ tr.src-tg:hover{background:#e1f3f7}
     <button class="btn primary" id="btnSyncAll" title="一键同步所有上游源（金山1 + 飞书1 + 金山2）。哪个源失败会明确提示，失败的源沿用上次数据，绝不丢">一键同步全部</button>
     <button class="btn manual" id="btnManual" title="手动添加单个资源：粘贴分享文本自动识别链接/提取码/名称，智能建议板块与标签。链接必填，其余可改">＋ 手动添加</button>
     <button class="btn" id="btnTG" title="电报采集：界面内登录 Telegram、勾选要采集的群组/频道、后台采集并自动入库，无需运行脚本">⚡ 电报采集</button>
+    <button class="btn" id="btnCheck" title="批量检测当前列表已显示资源的网盘链接是否有效：✅有效 / ❌失效 / ❓待确认（反爬严的网盘无法自动判定）。想检测更多，先点「加载更多」再检测；检测中再点一次可停止">🔗 链接检测</button>
   </div>
 </div>
 
@@ -807,8 +814,8 @@ function render(reset){
       '<td class="name">' + tag + hi(r.n || '-', kw) + desc + '</td>' +
       '<td class="plat"><span class="' + pc + '">' + esc(r.p || '-') + '</span></td>' +
       '<td class="tg"><em title="' + esc(r.t || '') + '">' + hi(r.t || '-', kw) + '</em></td>' +
-      '<td class="lk">' + (r.u
-          ? '<a href="' + esc(r.u) + '" target="_blank" rel="noopener noreferrer">打开</a>'
+      '<td class="lk"' + (r.u ? ' data-u="' + esc(r.u) + '"' : '') + '>' + (r.u
+          ? '<a href="' + esc(r.u) + '" target="_blank" rel="noopener noreferrer">打开</a>' + ckBadge(r.u)
           : '<span style="color:var(--sub);font-size:12.5px">无</span>') + '</td>' +
     '</tr>';
   }).join('');
@@ -1509,6 +1516,61 @@ $('eCheck').addEventListener('click', () => {
   btn.disabled = true;
   checkPanLink($('eUrl').value.trim(), (s, cls) => eMsg(s, cls))
     .finally(() => { btn.disabled = false; });
+});
+
+/* ---------- 主页面批量链接检测：检测当前已显示的行，结果挂在链接旁 ---------- */
+let checkResults = {};          /* 链接 → {s: valid|invalid|unknown, t: 时间}，存 localStorage 刷新不丢 */
+try{ checkResults = JSON.parse(localStorage.getItem('panvault_checks') || '{}'); }catch(e){}
+let checking = false, checkStop = false;
+function saveChecks(){ try{ localStorage.setItem('panvault_checks', JSON.stringify(checkResults)); }catch(e){} }
+function ckBadge(u){
+  const c = checkResults[u];
+  if (!c) return '';
+  const M = { valid: ['ck ck-ok','✅ 有效'], invalid: ['ck ck-bad','❌ 失效'], unknown: ['ck ck-unk','❓ 待确认'] };
+  const m = M[c.s];
+  return m ? '<span class="' + m[0] + '" title="检测时间：' + esc(c.t) + '">' + m[1] + '</span>' : '';
+}
+function refreshCheckBadges(u){
+  document.querySelectorAll('td.lk[data-u]').forEach(td => {
+    if (td.dataset.u !== u) return;
+    const old = td.querySelector('.ck'); if (old) old.remove();
+    const a = td.querySelector('a');
+    if (a) a.insertAdjacentHTML('afterend', ckBadge(u));
+  });
+}
+$('btnCheck').addEventListener('click', async () => {
+  const btn = $('btnCheck');
+  if (checking){ checkStop = true; return; }   /* 检测中再点 = 停止 */
+  /* 收集当前已显示行的链接（去重；只想测更多就先点「加载更多」） */
+  const seen = new Set(), us = [];
+  document.querySelectorAll('td.lk[data-u]').forEach(td => {
+    const u = td.dataset.u;
+    if (u && !seen.has(u)){ seen.add(u); us.push(u); }
+  });
+  if (!us.length){ btn.textContent = '当前没有可检测的链接'; setTimeout(() => btn.textContent = '🔗 链接检测', 2500); return; }
+  checking = true; checkStop = false;
+  btn.textContent = '检测中 0/' + us.length + '（点击停止）';
+  const stat = { valid: 0, invalid: 0, unknown: 0, fail: 0 };
+  let done = 0, i = 0;
+  const one = async u => {
+    try{
+      const j = await postJSON('/api/check-link', { u: u });
+      checkResults[u] = { s: j.status || 'unknown', t: new Date().toLocaleString() };
+      stat[j.status || 'unknown'] = (stat[j.status || 'unknown'] || 0) + 1;
+    }catch(e){ stat.fail++; }
+    done++;
+    refreshCheckBadges(u);
+    btn.textContent = '检测中 ' + done + '/' + us.length + (checkStop ? '（停止中…）' : '（点击停止）');
+  };
+  /* 4 路并发，别把网盘分享页探测太猛 */
+  const run = async () => { while (i < us.length && !checkStop){ await one(us[i++]); } };
+  await Promise.all([run(), run(), run(), run()]);
+  saveChecks();
+  checking = false;
+  const summary = '完成 ✅' + stat.valid + ' ❌' + stat.invalid + ' ❓' + stat.unknown +
+                  (stat.fail ? ' ·失败' + stat.fail : '') + (checkStop ? '（已停止）' : '');
+  btn.textContent = summary;
+  setTimeout(() => { if (!checking) btn.textContent = '🔗 链接检测'; }, 5000);
 });
 
 boot();
