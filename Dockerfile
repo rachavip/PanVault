@@ -2,11 +2,11 @@
 # 基础镜像 python:3.12-slim（自带 python3，无需额外安装）
 FROM python:3.12-slim
 
-# 安装 wget/tar（下载 kdocs-cli 用）；telethon 供电报采集功能
+# 安装 wget/tar（下载 kdocs-cli 用）；telethon 供电报采集，openpyxl 供 Excel 导出
 RUN apt-get update \
     && apt-get install -y --no-install-recommends wget tar ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && pip install --no-cache-dir telethon
+    && pip install --no-cache-dir telethon openpyxl
 
 WORKDIR /app
 
