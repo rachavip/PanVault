@@ -14,6 +14,7 @@
 """
 
 import http.server
+import asyncio
 import json
 import os
 import re
@@ -26,7 +27,7 @@ import threading
 import time
 import urllib.request
 import webbrowser
-from urllib.parse import quote
+from urllib.parse import quote, parse_qs
 
 # ---- 抓取子进程：必须用 python.exe + CREATE_NO_WINDOW + 隔离 stdio ----
 PYTHON_EXE = os.path.join(os.path.dirname(sys.executable), "python.exe")
@@ -91,8 +92,8 @@ def _slog(msg):
         pass
 
 
-def _sync_worker():
-    """在本进程内直接跑一次抓取。
+def _sync_worker(src="all"):
+    """在本进程内直接跑一次抓取。src: all / kingshan1 / feishu1。
 
     历史坑：早先的版本把同步请求写成 data/sync.request 交给常驻调度器执行。
     但调度器是「nohup 启动的长生命周期进程」，那种进程树里 kdocs-cli（Go 程序）
@@ -103,15 +104,15 @@ def _sync_worker():
     with _sync_lock:
         _sync.update(running=True, phase="running", message="正在从上游抓取…",
                      started=time.time(), ended=None,
-                     after_mtime=None)
+                     after_mtime=None, src=src)
 
-    _slog("开始同进程抓取")
+    _slog(f"开始同进程抓取（源：{src}）")
     rc = 1
     err = ""
 
-    # ---- 凭证快查：容器里明确无凭证时，不进抓取流程（会逐表磨超时），
-    #      直接转网页扫码授权（用户设计：点同步 → 检查凭证 → 出扫码链接）----
-    if quick_auth_probe() == "none":
+    # ---- 凭证快查（属于金山1/金山2）：容器里明确无凭证时，不进抓取流程
+    #      （会逐表磨超时），直接转网页扫码授权 ----
+    if src in ("all", "kingshan1", "kingshan2") and quick_auth_probe() == "none":
         _slog("凭证探测：无可用凭证，跳过抓取，直接转网页扫码授权")
         with _sync_lock:
             _sync.update(running=False, phase="auth_required", ended=time.time(),
@@ -137,7 +138,7 @@ def _sync_worker():
 
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-            rc = mod.main()
+            rc = mod.main(src)
     except Exception as e:
         import traceback
         err = f"{type(e).__name__}: {e}"
@@ -154,16 +155,35 @@ def _sync_worker():
         _sync["after_mtime"] = _mtime(RECORDS_PATH)
         if rc == 0 and kind == "ok":
             _sync["phase"] = "ok"
-            tot = meta.get("total", "?")
-            ar = meta.get("archive_total")
-            rc_n = meta.get("recent_total")
-            if ar is not None and rc_n is not None:
+            # 多源：逐源播报（哪个源新抓了多少、哪个源失败沿用了旧数据）
+            sources = meta.get("sources") or {}
+            if sources:
+                parts = []
+                for name, s in sources.items():
+                    if s.get("error"):
+                        parts.append(f"{name} 失败（沿用上次）")
+                    elif s.get("fresh"):
+                        parts.append(f"{name} {s.get('count', '?')} 条")
+                    else:
+                        parts.append(f"{name} 沿用上次")
                 _sync["message"] = (
-                    f"同步完成：{tot} 条（归档 {ar} + 最新 {rc_n}"
-                    f"{' + 历史 ' + str(meta.get('added_history')) if meta.get('added_history') else ''}）"
-                    f"，耗时 {meta.get('elapsed_sec', '?')}s")
+                    f"同步完成：合并 {meta.get('total', '?')} 条"
+                    f"（{'；'.join(parts)}），耗时 {meta.get('elapsed_sec', '?')}s")
+                # 上游停更提示（数据照常抓，界面明确告知）
+                notes = [f"{name} {s['note']}" for name, s in sources.items()
+                         if s.get("note")]
+                if notes:
+                    _sync["message"] += "｜提示：" + "；".join(notes)
             else:
-                _sync["message"] = f"同步完成：{tot} 条，耗时 {meta.get('elapsed_sec', '?')}s"
+                tot = meta.get("total", "?")
+                ar = meta.get("archive_total")
+                rc_n = meta.get("recent_total")
+                if ar is not None and rc_n is not None:
+                    _sync["message"] = (
+                        f"同步完成：{tot} 条（归档 {ar} + 最新 {rc_n}）"
+                        f"，耗时 {meta.get('elapsed_sec', '?')}s")
+                else:
+                    _sync["message"] = f"同步完成：{tot} 条，耗时 {meta.get('elapsed_sec', '?')}s"
         elif kind == "auth_required":
             _sync["phase"] = "auth_required"
             _sync["message"] = "尚未授权或凭证已过期：正在获取 WPS 扫码链接…"
@@ -313,15 +333,628 @@ def start_login():
     return True
 
 
-def start_sync():
-    """触发一次上游同步；已有任务在跑则返回 False。"""
+def start_sync(src="all"):
+    """触发一次上游同步；已有任务在跑则返回 False。src: all/kingshan1/feishu1"""
     with _sync_lock:
         if _sync["running"]:
             return False
         _sync["phase"] = "running"     # 占位，防并发
         _sync["running"] = True
-    threading.Thread(target=_sync_worker, daemon=True).start()
+    threading.Thread(target=_sync_worker, args=(src,), daemon=True).start()
     return True
+
+
+# ================= 手动添加资源（界面一键粘贴入库） =================
+# 链接必填；板块/名称/网盘/标签可手动修改，留空由智能分类补全。
+MANUAL_SRC = "手动添加"
+_add_lock = threading.Lock()
+
+
+def _fetch_lock_busy():
+    """fetch.py 是否持有抓取锁（PID 活着才算真忙）。"""
+    try:
+        import fetch
+        pid, _mt = fetch._read_lock()
+        return bool(pid and fetch._pid_alive(pid))
+    except Exception:
+        return False
+
+
+def api_classify(d):
+    """智能预填：按标题建议板块 + 识别机构标签 + 按链接推断网盘平台。
+    x 传分享原文（含 #话题标签、【】细分段），分类和标签都参考它。
+    只做建议不改数据，前端填进表单后用户可自由修改。"""
+    name = (d.get("n") or "").strip()
+    extra = (d.get("x") or d.get("s") or "").strip()
+    board, orgs = "其他资料", []
+    tags = []
+    try:
+        import smart_classify
+        board, orgs = smart_classify.classify(name, d.get("t") or "", extra)
+        # 标签建议：#话题标签 + 【】细分段（去重，不含机构名）
+        tags = smart_classify.extract_tags((name + "\n" + extra) if name else extra)
+        for o in orgs:
+            if o not in tags:
+                tags.append(o)
+    except Exception as e:
+        _slog(f"classify 建议失败（用兜底板块）：{e}")
+    plat = ""
+    try:
+        import fetch
+        plat = fetch.platform_from_url(d.get("u") or "")
+    except Exception:
+        pass
+    return {"ok": True, "board": board, "orgs": orgs, "tags": tags, "platform": plat}
+
+
+def add_manual_record(d):
+    """手动添加一条资源并同步落盘 records.json + SQLite + meta 统计。
+    链接是唯一必填项且查重；其余字段留空时自动补全。"""
+    u = (d.get("u") or "").strip()
+    if not u:
+        return {"ok": False, "message": "链接是必填项"}
+    if not re.match(r"^https?://", u, re.I):
+        return {"ok": False, "message": "链接格式不正确：需以 http:// 或 https:// 开头"}
+    name = (d.get("n") or "").strip()
+    board = (d.get("b") or "").strip()
+    tag_in = (d.get("t") or "").strip()
+    plat = (d.get("p") or "").strip()
+    intro = (d.get("s") or "").strip()
+
+    # 智能补全：板块留空 → 按标题分类；同时把识别出的机构名并入标签
+    orgs = []
+    try:
+        import smart_classify
+        sug_board, orgs = smart_classify.classify(name, tag_in, intro)
+        if not board:
+            board = sug_board
+    except Exception:
+        pass
+    if not board:
+        board = "其他资料"
+
+    # 标签留空时从名称自动抽取（#话题标签、【爱情/奇幻】这类细分段）
+    if not tag_in and name:
+        try:
+            import smart_classify
+            auto = smart_classify.extract_tags(name)
+            if auto:
+                tag_in = ";".join(auto)
+        except Exception:
+            pass
+    if not plat:
+        try:
+            import fetch
+            plat = fetch.platform_from_url(u)
+        except Exception:
+            plat = ""
+
+    # 标签合并：用户输入在前，机构名追加，去重
+    seen, tags = set(), []
+    for t in [x.strip() for x in re.split(r"[;；,，、]", tag_in)] + list(orgs):
+        if t and t not in seen:
+            seen.add(t)
+            tags.append(t)
+
+    # 封面：前端粘贴的图片（base64 dataURL）→ 存为本地封面文件。
+    # 命名与 fetch.py download_covers 同一规则（链接 md5 前 12 位），
+    # 同步时 prune_covers 只保留记录里引用的图，不会误删。
+    cov_path = ""
+    cov_b64 = d.get("cov_b64") or ""
+    m64 = re.match(r"^data:image/(png|jpeg|jpg|webp|gif);base64,(.+)$",
+                   cov_b64, re.S | re.I)
+    if m64:
+        try:
+            import base64
+            import hashlib
+            raw = base64.b64decode(m64.group(2))
+            if 100 < len(raw) < 5 * 1024 * 1024:      # 拒空拒超大
+                ext = "jpg" if m64.group(1).lower() in ("jpeg", "jpg") \
+                    else m64.group(1).lower()
+                h = hashlib.md5(u.encode("utf-8")).hexdigest()[:12]
+                cdir = os.path.join(DATA_DIR, "covers")
+                os.makedirs(cdir, exist_ok=True)
+                with open(os.path.join(cdir, f"{h}.{ext}"), "wb") as cf:
+                    cf.write(raw)
+                cov_path = f"/covers/{h}.{ext}"
+        except Exception:
+            cov_path = ""
+
+    rec = {
+        "b": board,
+        "n": name or "未命名资源",
+        "u": u,
+        "p": plat,
+        "t": ";".join(tags),
+        "d": time.strftime("%Y-%m-%d"),
+        "s": intro,
+        "src": MANUAL_SRC,
+    }
+    if cov_path:
+        rec["cov_path"] = cov_path
+
+    with _add_lock:
+        # 与上游同步互斥：同步最后会整体重写 records.json，先添加会被覆盖
+        if _sync["running"]:
+            return {"ok": False, "message": "上游同步进行中，请等同步完成后再添加"}
+        if _fetch_lock_busy():
+            return {"ok": False, "message": "抓取任务运行中，请稍后再试"}
+        records = _read_json(RECORDS_PATH) or []
+        for r in records:
+            if (r.get("u") or "").strip() == u:
+                return {"ok": False,
+                        "message": f"该链接已存在（「{(r.get('n') or '')[:40]}」），不重复添加"}
+        records.append(rec)
+
+        # 原子写 records.json
+        tmp = RECORDS_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(records, f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, RECORDS_PATH)
+
+        # SQLite 插入单行（不全量重建，毫秒级）
+        try:
+            import sqlite3
+            import fetch
+            conn = sqlite3.connect(fetch.DB_PATH)
+            conn.execute(
+                "INSERT INTO resources (board,name,url,platform,tag,rdate,intro,cover,source,fetched_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (rec["b"], rec["n"], rec["u"], rec["p"], rec["t"], rec["d"],
+                 rec["s"], cov_path, MANUAL_SRC, time.strftime("%Y-%m-%d %H:%M:%S")))
+            conn.commit()
+            conn.close()
+        except Exception as e:
+            _slog(f"manual-add 数据库插入失败：{e}")
+
+        # 重算 meta 统计（15212 条重算毫秒级），保证页面/Excel 统计一致
+        try:
+            from collections import Counter
+            meta_p = os.path.join(DATA_DIR, "meta.json")
+            meta = _read_json(meta_p) or {}
+            cnt = Counter(r.get("b") or "未分类" for r in records)
+            meta["total"] = len(records)
+            meta["boards"] = [{"name": n, "count": c} for n, c in cnt.most_common()]
+            tc = Counter()
+            for r in records:
+                parts = [x.strip() for x in (r.get("t") or "").replace("；", ";")
+                         .replace("，", ";").replace("、", ";").split(";") if x.strip()]
+                if not parts:
+                    tc["未分类"] += 1
+                for x in parts:
+                    tc[x] += 1
+            meta["tags"] = dict(tc.most_common(80))
+            meta["fetched_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            mtmp = meta_p + ".tmp"
+            with open(mtmp, "w", encoding="utf-8") as f:
+                json.dump(meta, f, ensure_ascii=False, separators=(",", ":"))
+            os.replace(mtmp, meta_p)
+        except Exception as e:
+            _slog(f"manual-add meta 更新失败：{e}")
+
+    msg = f"已添加「{rec['n'][:40]}」 → {board}"
+    if plat:
+        msg += f"（{plat}）"
+    _slog(f"手动添加：{rec['n'][:60]} → {board}")
+    return {"ok": True, "record": rec, "message": msg}
+
+
+def api_edit_record(d):
+    """编辑已有资源（界面行内「改」按钮）：名称/板块/网盘/标签/简介/封面。
+    修改同时写入 data/user_edits.json 常驻覆盖层——fetch.py 每次同步
+    在重分类、封面下载之后套用，上游同步永远不会覆盖用户亲手改的内容。"""
+    u = (d.get("u") or "").strip()
+    if not u:
+        return {"ok": False, "message": "缺少链接"}
+    name = (d.get("n") or "").strip()
+    board = (d.get("b") or "").strip()
+    plat = (d.get("p") or "").strip()
+    tag_in = (d.get("t") or "").strip()
+    intro = (d.get("s") or "").strip()
+
+    import sqlite3
+    import fetch as _fetch
+
+    with _add_lock:
+        if _sync["running"]:
+            return {"ok": False, "message": "上游同步进行中，请等同步完成后再编辑"}
+        records = _read_json(RECORDS_PATH) or []
+        rec = next((r for r in records if (r.get("u") or "").strip() == u), None)
+        if rec is None:
+            return {"ok": False, "message": "没找到该链接对应的资源"}
+
+        # 封面替换（可选）：粘贴的图片 → data/covers/<链接md5前12位>.<ext>
+        cov_b64 = d.get("cov_b64") or ""
+        m64 = re.match(r"^data:image/(png|jpeg|jpg|webp|gif);base64,(.+)$",
+                       cov_b64, re.S | re.I)
+        if m64:
+            try:
+                import base64
+                import hashlib
+                raw = base64.b64decode(m64.group(2))
+                if not (100 < len(raw) < 5 * 1024 * 1024):
+                    return {"ok": False, "message": "图片大小异常（需 100B~5MB）"}
+                ext = "jpg" if m64.group(1).lower() in ("jpeg", "jpg") \
+                    else m64.group(1).lower()
+                h = hashlib.md5(u.encode("utf-8")).hexdigest()[:12]
+                cdir = os.path.join(DATA_DIR, "covers")
+                os.makedirs(cdir, exist_ok=True)
+                with open(os.path.join(cdir, f"{h}.{ext}"), "wb") as cf:
+                    cf.write(raw)
+                rec["cov_path"] = f"/covers/{h}.{ext}"
+            except Exception as e:
+                return {"ok": False, "message": f"封面保存失败：{e}"}
+
+        # 字段更新：名称不允许清空，其余按提交值（可为空 = 清空）
+        if name:
+            rec["n"] = name
+        if board:
+            rec["b"] = board
+        if plat:
+            rec["p"] = plat
+        rec["t"] = ";".join(x.strip() for x in
+                            re.split(r"[;；,，、]", tag_in) if x.strip())
+        rec["s"] = intro
+
+        # 原子写 records.json
+        tmp = RECORDS_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(records, f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, RECORDS_PATH)
+
+        # SQLite 更新该行
+        try:
+            conn = sqlite3.connect(_fetch.DB_PATH)
+            conn.execute(
+                "UPDATE resources SET board=?, name=?, platform=?, tag=?, intro=?, cover=? "
+                "WHERE url=?",
+                (rec.get("b", ""), rec.get("n", ""), rec.get("p", ""),
+                 rec.get("t", ""), rec.get("s", ""),
+                 rec.get("cov_path", ""), u))
+            conn.commit()
+            conn.close()
+        except Exception as e:
+            _slog(f"edit-record 数据库更新失败：{e}")
+
+        # 覆盖层 user_edits.json：同步时套用，永不被上游覆盖
+        try:
+            edits = {}
+            if os.path.exists(USER_EDITS_PATH):
+                try:
+                    with open(USER_EDITS_PATH, "r", encoding="utf-8") as f:
+                        edits = json.load(f) or {}
+                except Exception:
+                    edits = {}
+            edits[u] = {"n": rec.get("n", ""), "b": rec.get("b", ""),
+                        "p": rec.get("p", ""), "t": rec.get("t", ""),
+                        "s": rec.get("s", ""), "cov_path": rec.get("cov_path", "")}
+            etmp = USER_EDITS_PATH + ".tmp"
+            with open(etmp, "w", encoding="utf-8") as f:
+                json.dump(edits, f, ensure_ascii=False, indent=1)
+            os.replace(etmp, USER_EDITS_PATH)
+        except Exception as e:
+            _slog(f"edit-record 覆盖层写入失败：{e}")
+
+        # meta 统计重算
+        try:
+            from collections import Counter
+            meta_p = os.path.join(DATA_DIR, "meta.json")
+            meta = _read_json(meta_p) or {}
+            cnt = Counter(r.get("b") or "未分类" for r in records)
+            meta["boards"] = [{"name": n, "count": c} for n, c in cnt.most_common()]
+            tc = Counter()
+            for r in records:
+                parts = [x.strip() for x in (r.get("t") or "").replace("；", ";")
+                         .replace("，", ";").replace("、", ";").split(";") if x.strip()]
+                if not parts:
+                    tc["未分类"] += 1
+                for x in parts:
+                    tc[x] += 1
+            meta["tags"] = dict(tc.most_common(80))
+            mtmp = meta_p + ".tmp"
+            with open(mtmp, "w", encoding="utf-8") as f:
+                json.dump(meta, f, ensure_ascii=False, separators=(",", ":"))
+            os.replace(mtmp, meta_p)
+        except Exception as e:
+            _slog(f"edit-record meta 更新失败：{e}")
+
+    _slog(f"手动编辑：{rec.get('n', '')[:60]} → {rec.get('b', '')}")
+    return {"ok": True, "record": rec, "message": f"已保存修改（同步不覆盖）"}
+
+
+# ================= 电报采集管理（界面内登录 / 选群 / 采集，不用跑 py） =================
+# 凭据仍然只在本地：api_id/api_hash 写 data/tg_config.json（已 gitignore），
+# 登录态存 data/tg_session。界面流程：填 api_id/api_hash → 手机号 → 验证码
+# （→ 两步验证密码）→ 拉取全部群组/频道列表 → 勾选要采集的 → 开始采集。
+# 采集结果并入 data/tg_links.json，完成后自动触发一次「同步上游」入库。
+
+TG_CFG_PATH = os.path.join(DATA_DIR, "tg_config.json")
+USER_EDITS_PATH = os.path.join(DATA_DIR, "user_edits.json")   # 界面手动编辑覆盖层
+TG_SESS_PATH = os.path.join(DATA_DIR, "tg_session")
+TG_OUT_PATH = os.path.join(DATA_DIR, "tg_links.json")
+
+_tg_client = None                 # Telethon 客户端（跑在专用 asyncio 线程里）
+_tg_loop = None
+_tg_lock = threading.RLock()
+_tg_phone = ""                    # 登录中间态：待验证的手机号
+_tg_state = {"phase": "idle", "detail": "未配置"}
+# phase: idle 未配置 | setup 已存凭据未登录 | wait-code 等验证码 |
+#        wait-2fa 等两步验证密码 | ready 已登录可用 | collecting 采集中 |
+#        error 出错（detail 说明）
+
+
+def _tg_start_loop():
+    """Telethon 是 asyncio 库：在专用线程里跑一个事件循环，HTTP 线程
+    通过 run_coroutine_threadsafe 提交任务，互不阻塞。"""
+    global _tg_loop
+    def _run():
+        global _tg_loop
+        _tg_loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(_tg_loop)
+        _tg_loop.run_forever()
+    threading.Thread(target=_run, daemon=True, name="tg-loop").start()
+    for _ in range(60):
+        if _tg_loop is not None and _tg_loop.is_running():
+            return
+        time.sleep(0.05)
+
+
+def _tg_call(coro, timeout=90):
+    _tg_start_loop()
+    return asyncio.run_coroutine_threadsafe(coro, _tg_loop).result(timeout)
+
+
+def _tg_read_cfg():
+    try:
+        with open(TG_CFG_PATH, "r", encoding="utf-8") as f:
+            return json.load(f) or {}
+    except Exception:
+        return {}
+
+
+def _tg_write_cfg(cfg):
+    tmp = TG_CFG_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, TG_CFG_PATH)
+
+
+async def _tg_connect(cfg):
+    """创建/复用客户端并连接。返回 True=已登录可用，False=未登录。"""
+    global _tg_client
+    from telethon import TelegramClient
+    if _tg_client is not None:
+        try:
+            if _tg_client.is_connected() and await _tg_client.is_user_authorized():
+                return True
+            await _tg_client.disconnect()
+        except Exception:
+            pass
+        _tg_client = None
+    kw = {"session": TG_SESS_PATH,
+          "api_id": int(cfg["api_id"]), "api_hash": str(cfg["api_hash"])}
+    if cfg.get("proxy"):
+        kw["proxy"] = cfg["proxy"]
+    _tg_client = TelegramClient(**kw)
+    await _tg_client.connect()
+    return bool(await _tg_client.is_user_authorized())
+
+
+async def _tg_send_code(phone):
+    global _tg_phone
+    s = await _tg_client.send_code_request(phone)
+    _tg_phone = phone
+    return {"phone_code_hash": getattr(s, "phone_code_hash", "")}
+
+
+async def _tg_sign_in(code):
+    """验证码登录；需要两步验证时抛 SessionPasswordNeededError 由调用方转 wait-2fa。"""
+    me = await _tg_client.sign_in(phone=_tg_phone, code=(code or "").strip())
+    return me
+
+
+async def _tg_sign_in_2fa(password):
+    return await _tg_client.sign_in(password=(password or ""))
+
+
+async def _tg_dialogs():
+    """拉取所有群组/频道（供界面勾选采集范围）。"""
+    out = []
+    async for d in _tg_client.iter_dialogs(limit=300):
+        e = d.entity
+        title = (getattr(e, "title", None) or getattr(e, "username", None) or "?")
+        if not (d.is_group or d.is_channel):
+            continue
+        out.append({
+            "id": d.id,
+            "title": title,
+            "username": ("@" + e.username) if getattr(e, "username", None) else "",
+            "members": getattr(e, "participants_count", None) or 0,
+        })
+    return out
+
+
+async def _tg_collect():
+    """按配置逐群采集 → 合并写入 tg_links.json（与 tg_fetch.py 同一产物）。"""
+    import tg_fetch as tgf
+    cfg = _tg_read_cfg()
+    groups = cfg.get("groups") or []
+    limit = cfg.get("limit")
+    # 读旧结果：历史消息可能滚出 limit 窗口，旧的必须保留
+    old = []
+    if os.path.exists(TG_OUT_PATH):
+        try:
+            with open(TG_OUT_PATH, "r", encoding="utf-8") as f:
+                old = json.load(f) or []
+        except Exception:
+            old = []
+    seen = {(r.get("u") or "").strip().rstrip("/").lower() for r in old}
+    new_recs, fails = [], []
+    for gi, g in enumerate(groups, 1):
+        gt = (g.get("title") if isinstance(g, dict) else str(g)) or str(g)
+        _tg_state["progress"] = f"群组 {gi}/{len(groups)}：{gt}"
+        peer = g.get("username") or g.get("id") if isinstance(g, dict) else g
+        if not peer:
+            peer = g
+        n0 = len(new_recs)
+        try:
+            async for message in _tg_client.iter_messages(peer, limit=limit):
+                if not message.text:
+                    continue
+                from datetime import timedelta, timezone as _tz
+                d = message.date.astimezone(_tz(timedelta(hours=8)))
+                for r in tgf.msg_to_records(message.text, d.strftime("%Y-%m-%d"),
+                                            message=message):
+                    k = (r.get("u") or "").strip().rstrip("/").lower()
+                    if k and k not in seen:
+                        seen.add(k)
+                        new_recs.append(r)
+        except Exception as e:
+            fails.append(f"{gt}: {e}")
+        _tg_state["detail"] = (f"已提取 {len(new_recs)} 条"
+                               + (f"（群组 {gi}/{len(groups)}）" if len(groups) > 1 else ""))
+    tmp = TG_OUT_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(old + new_recs, f, ensure_ascii=False, separators=(",", ":"))
+    os.replace(tmp, TG_OUT_PATH)
+    return {"new": len(new_recs), "total": len(old) + len(new_recs), "fails": fails}
+
+
+def _tg_status_view():
+    cfg = _tg_read_cfg()
+    st = dict(_tg_state)
+    st["has_config"] = bool(cfg.get("api_id") and cfg.get("api_hash"))
+    st["groups"] = cfg.get("groups") or []
+    st["limit"] = cfg.get("limit")
+    return st
+
+
+def api_tg(d):
+    """电报采集统一入口：action 分发（配置/登录/列表/采集），全部 POST。"""
+    act = (d.get("action") or "").strip()
+    with _tg_lock:
+        st = _tg_state
+        # ---- 状态查询随时可进，不占锁的互斥含义 ----
+        if act == "status":
+            return {"ok": True, **_tg_status_view()}
+        try:
+            from telethon import errors  # noqa: F401
+            has_lib = True
+        except Exception:
+            has_lib = False
+        if not has_lib:
+            st["phase"], st["detail"] = "error", "服务器缺 telethon：在项目目录运行 pip install telethon 后重启服务"
+            return {"ok": False, "message": st["detail"], **_tg_status_view()}
+
+        if act == "config":
+            # 保存 api_id/api_hash（只写本地 gitignore 文件）并尝试连接
+            try:
+                api_id = int(str(d.get("api_id") or "").strip())
+                api_hash = str(d.get("api_hash") or "").strip()
+            except ValueError:
+                return {"ok": False, "message": "api_id 必须是数字"}
+            if not api_id or not api_hash:
+                return {"ok": False, "message": "api_id 和 api_hash 都必填"}
+            cfg = _tg_read_cfg()
+            cfg.update({"api_id": api_id, "api_hash": api_hash})
+            if (d.get("proxy") or "").strip():
+                cfg["proxy"] = d["proxy"]
+            _tg_write_cfg(cfg)
+            ok = _tg_call(_tg_connect(cfg), timeout=60)
+            if ok:
+                st["phase"], st["detail"] = "ready", "已登录（本地登录态有效）"
+                return {"ok": True, "message": "已连接并登录", **_tg_status_view()}
+            st["phase"], st["detail"] = "setup", "凭据已保存，需要手机号登录"
+            return {"ok": True, "message": "凭据已保存，请输入手机号登录", **_tg_status_view()}
+
+        if act == "phone":
+            phone = (d.get("phone") or "").strip()
+            if not phone:
+                return {"ok": False, "message": "手机号必填（国际格式如 +8613…）"}
+            cfg = _tg_read_cfg()
+            if not cfg.get("api_id"):
+                return {"ok": False, "message": "请先保存 api_id / api_hash"}
+            _tg_call(_tg_connect(cfg), timeout=60)
+            _tg_call(_tg_send_code(phone), timeout=60)
+            st["phase"], st["detail"] = "wait-code", f"验证码已发送到 {phone}（Telegram 应用内查看）"
+            return {"ok": True, "message": st["detail"], **_tg_status_view()}
+
+        if act == "code":
+            code = (d.get("code") or "").strip()
+            try:
+                _tg_call(_tg_sign_in(code), timeout=60)
+            except Exception as e:
+                from telethon import errors as _tge
+                if isinstance(e, _tge.SessionPasswordNeededError):
+                    st["phase"], st["detail"] = "wait-2fa", "该账号开启了两步验证，请输入 Telegram 密码"
+                    return {"ok": True, "need_2fa": True, "message": st["detail"], **_tg_status_view()}
+                st["phase"], st["detail"] = "setup", f"验证码登录失败：{e}"
+                return {"ok": False, "message": st["detail"], **_tg_status_view()}
+            st["phase"], st["detail"] = "ready", "登录成功"
+            return {"ok": True, "message": "登录成功", **_tg_status_view()}
+
+        if act == "password":
+            try:
+                _tg_call(_tg_sign_in_2fa(d.get("password") or ""), timeout=60)
+            except Exception as e:
+                st["phase"], st["detail"] = "wait-2fa", f"密码验证失败：{e}"
+                return {"ok": False, "message": st["detail"], **_tg_status_view()}
+            st["phase"], st["detail"] = "ready", "登录成功"
+            return {"ok": True, "message": "登录成功", **_tg_status_view()}
+
+        if act == "dialogs":
+            if st["phase"] not in ("ready", "collecting"):
+                return {"ok": False, "message": "还没登录：请先完成登录", **_tg_status_view()}
+            cfg = _tg_read_cfg()
+            if not _tg_call(_tg_connect(cfg), timeout=60):
+                st["phase"], st["detail"] = "setup", "登录态失效，请重新登录"
+                return {"ok": False, "message": "登录态失效，请重新登录", **_tg_status_view()}
+            dl = _tg_call(_tg_dialogs(), timeout=180)
+            return {"ok": True, "dialogs": dl, **_tg_status_view()}
+
+        if act == "save":
+            # 保存勾选的分组 + 采集条数；不动登录态
+            groups = d.get("groups") or []
+            if isinstance(groups, list) and groups and not isinstance(groups[0], dict):
+                return {"ok": False, "message": "groups 格式不对"}
+            cfg = _tg_read_cfg()
+            cfg["groups"] = groups
+            cfg["limit"] = None if d.get("limit") in (None, "", "all") \
+                else max(1, int(d.get("limit")))
+            _tg_write_cfg(cfg)
+            return {"ok": True, "message": f"已保存 {len(groups)} 个群组（limit={cfg['limit']}）",
+                    **_tg_status_view()}
+
+        if act == "collect":
+            if st["phase"] == "collecting":
+                return {"ok": False, "message": "采集已在进行中", **_tg_status_view()}
+            cfg = _tg_read_cfg()
+            if not cfg.get("groups"):
+                return {"ok": False, "message": "先勾选要采集的群组并保存", **_tg_status_view()}
+            if not _tg_call(_tg_connect(cfg), timeout=60):
+                st["phase"], st["detail"] = "setup", "登录态失效，请重新登录"
+                return {"ok": False, "message": "登录态失效，请重新登录", **_tg_status_view()}
+
+            def _run_collect():
+                st["phase"], st["detail"], st["progress"] = "collecting", "开始采集…", ""
+                try:
+                    r = _tg_call(_tg_collect(), timeout=7200)
+                    st["phase"] = "ready"
+                    detail = (f"采集完成：新增 {r['new']} 条，累计 {r['total']} 条 → tg_links.json；"
+                              "正在自动同步入库…")
+                    if r["fails"]:
+                        detail += f"（{len(r['fails'])} 个群失败）"
+                    st["detail"] = detail
+                    _slog(f"[电报1] {detail}")
+                    if r["new"] > 0:
+                        start_sync("all")     # 采到新链接 → 自动同步入库
+                except Exception as e:
+                    st["phase"], st["detail"] = "ready", f"采集失败：{e}"
+                    _slog(f"[电报1] 采集失败：{e}")
+            threading.Thread(target=_run_collect, daemon=True).start()
+            return {"ok": True, "message": "采集已开始（后台运行，可关弹窗）", **_tg_status_view()}
+
+        return {"ok": False, "message": f"未知 action：{act}", **_tg_status_view()}
 
 
 # ---- 内置定时抓取：服务开着就自动更新（不再依赖单独的后台调度进程） ----
@@ -396,7 +1029,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             })
             return
         if path == "/api/sync":
-            started = start_sync()
+            # src=all|kingshan1|feishu1，缺省 all（一键同步所有上游）
+            qs = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+            src = (qs.get("src") or ["all"])[0]
+            if src not in ("all", "kingshan1", "kingshan2", "feishu1"):
+                src = "all"
+            started = start_sync(src)
             self.send_json({
                 "started": started,
                 "running": _sync["running"],
@@ -410,6 +1048,32 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.send_xlsx(body=False)
             return
         super().do_HEAD()
+
+    def do_POST(self):
+        """手动添加相关接口：
+        /api/classify    → 智能预填建议（板块/机构标签/网盘推断），只建议不改数据
+        /api/manual-add  → 手动添加一条资源（链接必填，查重，写 records/db/meta）"""
+        path = self.path.split("?")[0].rstrip("/")
+        if path not in ("/api/classify", "/api/manual-add", "/api/tg",
+                        "/api/edit-record"):
+            self.send_error(404, "not found")
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+            if not isinstance(body, dict):
+                raise ValueError("not a json object")
+        except Exception:
+            self.send_json({"ok": False, "message": "请求体不是合法 JSON"})
+            return
+        if path == "/api/classify":
+            self.send_json(api_classify(body))
+        elif path == "/api/tg":
+            self.send_json(api_tg(body))
+        elif path == "/api/edit-record":
+            self.send_json(api_edit_record(body))
+        else:
+            self.send_json(add_manual_record(body))
 
     def send_cover(self, name):
         """返回 data/covers/ 下的封面图。文件名做白名单校验，防路径穿越。"""

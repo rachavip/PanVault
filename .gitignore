@@ -4,6 +4,7 @@ data/resources.db
 data/meta.json
 data/status.json
 data/sync.log
+data/user_edits.json
 data/serve.log
 data/fetch.log
 data/fetch.stdout.log
@@ -11,6 +12,11 @@ data/serve.pid
 data/fetch.lock
 data/covers/
 data/*.xlsx
+
+# 电报采集：凭据/登录态/采集结果全部本地，绝不进仓库
+data/tg_config.json
+data/tg_session*
+data/tg_links.json
 
 # Python
 __pycache__/
@@ -22,3 +28,7 @@ NAS部署包/
 ssh_nas.py
 nas_set_token_cmd.txt
 nas_token.txt
+
+# 本地备份与调试日志，绝不进仓库
+data/_backup_*/
+data/*.log

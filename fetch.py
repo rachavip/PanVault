@@ -24,6 +24,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -39,6 +40,48 @@ KDOCS_CLI = shutil.which("kdocs-cli") or (
     else os.path.expanduser("~/.local/bin/kdocs-cli")
 )
 
+# ---------------- 上游源注册表：以后新增上游就在这里登记 ----------------
+# 飞书1：cunlove.cn 资源共建共享内部文档 ·「数据表」（飞书多维表格，7900+ 条）。
+# 本机通过 lark-cli（飞书官方 CLI，用户身份已登录）分页读取；字段映射见
+# feishu_row_to_record()。注意：lark-cli 在 Windows 上是 node shim，
+# Python 里必须经 cmd /c 才能调起（实测直接 subprocess 找不到文件）。
+FEISHU_BASE_TOKEN = "J9zNbYo6vaWHOUsv714cMDHsnae"
+FEISHU_TABLE_ID = "tbl2QkOM4GMIIkb3"
+FEISHU_BOARD_FALLBACK = "飞书资料"    # 「资源类型」为空时落的板块（实测 6649/7953 为空）
+FEISHU_PAGE_SIZE = 2000               # lark-cli record-list 单页上限
+FEISHU_MAX_PAGES = 20                 # 防死循环保护（2000×20=4 万条封顶）
+LARK_CLI = shutil.which("lark-cli") or \
+    r"C:\Users\Administrator\.workbuddy\binaries\node\cli-connector-packages\lark-cli.cmd"
+
+# 金山2：网盘资源分类汇总（影视类）。这是个「分享工作台」索引页（工作台类型
+# API 读不了），里面的「资源分类」下挂着 9 个多维表格子文件，已逐个实测登记。
+# 上游已停更（状态页标注 2026/03/30 更新，留言「再见」），但数据仍可正常拉取。
+# 子文件字段统一：剧名/片名 + 链接 + 日期；阿里电影/阿里剧集各含 2~3 张分表。
+KS2_LINKS = [
+    ("国剧",     "cgAT7NoHpeb3", [1]),
+    ("欧美剧",   "ckeHjfgb6NBh", [1]),
+    ("日韩剧",   "ceg8D0MXj57R", [1]),
+    ("电影",     "curWE0ZmjGbn", [1]),
+    ("系列电影", "ct1Fr0y2tfOZ", [1]),
+    ("阿里电影", "caHx4tuWuTol", [3, 4]),
+    ("阿里剧集", "cdTngK0gN1xt", [1, 2, 3]),
+    ("纪录片",   "ckUlFaseoaTM", [1]),
+    ("豆瓣Top",  "ctqildmkZ68m", [1]),
+]
+
+# 金山2 细分表 → 大板块归并：同语义的细分（来源/地区差异）合成一个板块，
+# 原细分名写入标签 t，既减少雷同板块，又不丢原始分类。纪录片语义独立，保持不动。
+KS2_BOARD_MAP = {
+    "国剧": "电视剧", "欧美剧": "电视剧", "日韩剧": "电视剧", "阿里剧集": "电视剧",
+    "电影": "电影", "系列电影": "电影", "阿里电影": "电影", "豆瓣Top": "电影",
+}
+
+# 上游停更提示：同步完成后界面展示（数据仍照常抓，上游哪天恢复也不用改代码）
+SOURCE_STALE_NOTES = {
+    "飞书1": "上游疑似停更（更新转入收费群），本次照常抓取",
+    "金山2": "上游已停更（2026/03/30），数据仍在正常拉取",
+}
+
 # 「最近更新」是知识库里另一个独立的表（每天推 10 条），不在资源归档里面。
 # 只抓资源归档会漏掉当天新增的资源，所以两个都要抓，本地合并。
 RECENT_LINK_ID = "cdbuEcbuQyvf"
@@ -46,16 +89,16 @@ RECENT_SHEET_ID = 6               # 该表只有一张数据表「网盘资源�
 
 # 「最近更新」的分类 → 资源归档的板块名。
 # 两张表是不同人维护的，分类称呼不完全一致：「最近更新」叫「搞钱相关」，
-# 资源归档叫「赚钱相关」；「最近更新」叫「电视剧/电影/动漫」，资源归档统一叫
-# 「影视动漫」。不映射直接放进去会冒出近义重名的板块，筛选栏一片混乱。
+# 资源归档叫「赚钱相关」。影视类各归各位：电视剧/电影/动漫分别进各自板块，
+# 不合并成一个「影视动漫」，避免与独立的「动漫」板块混淆。
 # 映射不到的新分类落「其他资料」，不会丢。
 RECENT_CATEGORY_MAP = {
     "搞钱相关": "赚钱相关",
     "知识课程": "知识技能",
     "AI资料": "AI相关",
-    "电视剧": "影视动漫",
-    "电影": "影视动漫",
-    "动漫": "影视动漫",
+    "电视剧": "电视剧",
+    "电影": "电影",
+    "动漫": "动漫",
     "游戏": "游戏",
     "电子书": "电子书",
     "备考资料": "备考资料",
@@ -77,6 +120,7 @@ def map_recent_board(category):
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
 RECORDS_PATH = os.path.join(DATA_DIR, "records.json")
+TG_LINKS_PATH = os.path.join(DATA_DIR, "tg_links.json")   # 电报采集结果（tg_fetch.py 产出）
 META_PATH = os.path.join(DATA_DIR, "meta.json")
 STATUS_PATH = os.path.join(DATA_DIR, "status.json")
 LOG_PATH = os.path.join(DATA_DIR, "fetch.log")
@@ -95,7 +139,7 @@ SHEETS = [
     (3,  "电子书"),
     (9,  "其他资料"),
     (21, "游戏"),
-    (22, "影视动漫"),
+    (22, "动漫"),
 ]
 
 PAGE_SIZE = 1000     # 单页上限 1000
@@ -636,6 +680,35 @@ def download_covers(records):
     return ok
 
 
+USER_EDITS_PATH = os.path.join(DATA_DIR, "user_edits.json")
+
+
+def apply_user_edits(records):
+    """把界面里的手动编辑覆盖到记录上（就地修改），返回套用条数。
+
+    user_edits.json 格式：{链接: {"n":…, "b":…, "p":…, "t":…, "s":…, "cov_path":…}}。
+    界面编辑时写入该文件；每次同步在重分类/封面下载之后套用，
+    保证用户亲手改的名称/板块/标签/封面不被上游数据冲掉。
+    """
+    try:
+        with open(USER_EDITS_PATH, "r", encoding="utf-8") as f:
+            edits = json.load(f) or {}
+    except Exception:
+        return 0
+    if not isinstance(edits, dict) or not edits:
+        return 0
+    n = 0
+    for r in records:
+        e = edits.get((r.get("u") or "").strip())
+        if not e:
+            continue
+        for k, v in e.items():
+            if v is not None:
+                r[k] = v
+        n += 1
+    return n
+
+
 def prune_covers(records):
     """删掉本地封面里已不在本轮记录中的旧图，避免越攒越多。"""
     keep = set()
@@ -657,45 +730,229 @@ def prune_covers(records):
         log(f"  清理失效封面 {removed} 张", force=True)
 
 
-def merge_records(archive, recent, history=None):
-    """合并三方，按链接去重，保证「点同步就能看到最新、且历史不丢」。
+def run_lark_cli(args, timeout=180):
+    """调用 lark-cli（飞书官方 CLI，用户身份）。
 
-    优先级：本轮「最近更新」 > 历史「最近更新」 > 本轮「资源归档」
-
-    为什么要带 history（历史最近更新）：上游「最近更新」是个**滚动窗口**，
-    只留最近十几天的条目，老条目会被上游删掉。如果不把本地历史带上，
-    上游一滚走，本地查询系统里的旧条目就跟着消失了——那用户点同步反而丢数据。
-
-    为什么按链接去重而不按名称：实测有 11 条同名但链接不同的记录，它们指向
-    不同的网盘文件（同一门课不同时间发的不同分享链接），都有价值，不能当重复删。
-    只有链接完全相同的才算同一条——此时优先留「最近更新」那份（有日期/简介，字段更全）。
+    Windows 上 lark-cli 是 node shim 脚本，Python subprocess 直接调会报
+    「系统找不到指定的文件」，必须经 cmd /c（实测 2026-12-16）。
     """
-    seen = {}
+    if os.name == "nt":
+        cmd = ["cmd", "/c", LARK_CLI] + args
+    else:
+        cmd = [LARK_CLI] + args
+    p = subprocess.run(cmd, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=timeout,
+                       stdin=subprocess.DEVNULL,
+                       creationflags=CREATE_NO_WINDOW)
+    return p.returncode, (p.stdout or ""), (p.stderr or "")
+
+
+def feishu_row_to_record(row):
+    """飞书「数据表」一行 → 本地统一记录结构。
+
+    字段映射（金山源字段名 → 本地键）：
+      资源名 → n（名称）        网盘链接 → u（链接，markdown 格式要提取纯 URL）
+      网盘类型 → p（网盘，数组取首个）   标签 → t（数组用 ; 连接）
+      资源类型 → b（板块，数组取首个，为空落「飞书资料」）
+      上传时间 → d（日期取年月日）      解压密码/访问密码 → s（简介，仅 9 条有）
+    本地新增键：src="飞书1"（来源标记，用于按源回填与统计）。
+    """
+    def first(v):
+        if isinstance(v, list):
+            return (v[0] or "").strip() if v else ""
+        return (v or "").strip()
+
+    u_raw = row.get("网盘链接") or ""
+    # 网盘链接是 markdown [url](url)，提取括号里的纯链接；不是 markdown 就原样
+    m = re.search(r'\((https?://[^)\s]+)\)', u_raw) or re.search(r'(https?://\S+)', u_raw)
+    url = m.group(1).strip() if m else u_raw.strip()
+
+    rtype = [x for x in (row.get("资源类型") or []) if x and str(x).strip()]
+    tags = [str(x).strip() for x in (row.get("标签") or []) if x and str(x).strip()]
+
+    s = ""
+    pw = row.get("解压密码/访问密码")
+    if pw:
+        s = f"解压密码：{pw}"
+
+    return {
+        "b": rtype[0] if rtype else FEISHU_BOARD_FALLBACK,
+        "n": (row.get("资源名") or "").strip(),
+        "u": url,
+        "p": first(row.get("网盘类型")),
+        "t": ";".join(tags),
+        "d": (row.get("上传时间") or "")[:10],
+        "s": s,
+        "src": "飞书1",
+    }
+
+
+def fetch_feishu_all():
+    """飞书1：全量拉取「数据表」记录（每页 2000，自动翻页到完）。"""
+    import tempfile
+    import glob as _glob
+
+    # lark-cli 是飞书源的前置依赖：Windows 本机已装；Docker 镜像暂不内置
+    # （node 运行时体积大），明确报错走「沿用上次数据」的通用降级路径。
+    if os.name != "nt" and not shutil.which("lark-cli"):
+        raise RuntimeError(
+            "本机未安装 lark-cli，飞书1 源不可用（Docker 镜像暂不内置飞书源，其余源不受影响）")
+
+    all_recs = []
+    offset = 0
+    for page in range(FEISHU_MAX_PAGES):
+        fd, out_path = tempfile.mkstemp(suffix=".ndjson", prefix="panvault_fs_")
+        os.close(fd)
+        os.remove(out_path)              # lark-cli 要求输出文件不存在时才创建
+
+        rc, out_raw, err_raw = run_lark_cli(
+            ["base", "+record-list",
+             "--base-token", FEISHU_BASE_TOKEN,
+             "--table-id", FEISHU_TABLE_ID,
+             "--limit", str(FEISHU_PAGE_SIZE),
+             "--offset", str(offset),
+             "--format", "ndjson",
+             "--output", out_path,
+             "--as", "user"], timeout=180)
+
+        manifest = {}
+        try:
+            manifest = json.loads((out_raw or "").strip())
+        except Exception:
+            pass
+        try:
+            if manifest.get("ok") is False:
+                raise RuntimeError(
+                    f"lark-cli 报错：{manifest.get('message') or manifest.get('error') or out_raw[:200]}")
+            if rc != 0 and not manifest:
+                raise RuntimeError(f"lark-cli rc={rc}：{err_raw[:200] or out_raw[:200]}")
+
+            rows = []
+            rf = manifest.get("record_file")
+            if rf and os.path.exists(rf):
+                with open(rf, "r", encoding="utf-8") as f:
+                    rows = [json.loads(line) for line in f if line.strip()]
+            if not rows and os.path.exists(out_path):
+                with open(out_path, "r", encoding="utf-8") as f:
+                    rows = [json.loads(line) for line in f if line.strip()]
+
+            if not rows:
+                if manifest.get("records_count") == 0:
+                    break               # 正常翻完
+                raise RuntimeError(f"飞书第 {offset} 偏移页无输出：{out_raw[:200]} {err_raw[:200]}")
+
+            recs = [feishu_row_to_record(r) for r in rows]
+            all_recs.extend(r for r in recs if r["u"] or r["n"])
+            log(f"  [飞书1] 第 {page+1} 页 {len(rows)} 条（累计 {len(all_recs)}）")
+
+            if not manifest.get("has_more"):
+                break
+            offset = manifest.get("next_offset", offset + FEISHU_PAGE_SIZE)
+        finally:
+            # 清理 lark-cli 落盘的临时产物（ndjson + manifest）
+            for pth in _glob.glob(out_path + "*"):
+                try:
+                    os.remove(pth)
+                except OSError:
+                    pass
+
+    log(f"  [飞书1] 全量 {len(all_recs)} 条")
+    return all_recs
+
+
+def platform_from_url(url):
+    """从链接域名判断网盘平台（金山2 的表里没写平台字段，按链接推断）。"""
+    u = (url or "").lower()
+    if "quark" in u:
+        return "夸克网盘"
+    if "pan.baidu" in u:
+        return "百度网盘"
+    if "alipan" in u or "aliyundrive" in u:
+        return "阿里云盘"
+    if "xunlei" in u:
+        return "迅雷云盘"
+    if "lanzou" in u:
+        return "蓝奏云"
+    if "123pan" in u or "123684" in u:
+        return "123云盘"
+    return ""
+
+
+def _pick(row, *names):
+    """按候选字段名依次取第一个非空值（9 个子文件字段名不完全一致）。"""
+    for n in names:
+        v = row.get(n)
+        if v not in (None, "", []):
+            return v
+    return ""
+
+
+def fetch_kingshan2():
+    """金山2：影视类 9 个多维表格子文件（复用金山1 的 call_cli 翻页逻辑）。"""
+    all_recs = []
+    for name, lid, sheet_ids in KS2_LINKS:
+        cnt = 0
+        for sid in sheet_ids:
+            token = None
+            page = 0
+            while page < MAX_PAGE:
+                recs, token = call_cli(sid, token, link_id=lid)
+                for r in recs:
+                    nm = str(_pick(r, "剧名", "片名") or "").strip()
+                    url = str(_pick(r, "链接", "链接🔗") or "").strip()
+                    m = re.search(r'(https?://\S+)', url)
+                    if m:
+                        url = m.group(1).strip()
+                    dt = str(_pick(r, "更新日期", "日期") or "").strip()
+                    if not url and not nm:
+                        continue
+                    all_recs.append({
+                        "b": KS2_BOARD_MAP.get(name, name),          # 板块：细分归大类（电视剧/电影），纪录片等保持
+                        "n": nm,                                     # 名称
+                        "u": url,                                    # 链接
+                        "p": platform_from_url(url),                 # 网盘（按链接推断）
+                        "t": name if name in KS2_BOARD_MAP else "",   # 原细分作标签（国剧/阿里电影…），不丢分类
+                        "d": dt[:10],                                # 日期
+                        "src": "金山2",
+                    })
+                    cnt += 1
+                page += 1
+                if not token or not recs:
+                    break
+        log(f"  [金山2] {name} {cnt} 条")
+    log(f"  [金山2] 全量 {len(all_recs)} 条")
+    return all_recs
+
+
+def merge_multi(groups):
+    """多源合并：按组顺序优先，链接完全相同只保留先出现的那条。
+
+    传入顺序即优先级（实测后的取舍）：
+      金山「最近更新」（有日期/简介/封面）> 金山历史最近更新 >
+      金山资源归档（板块分类细，宁可保它）> 飞书1（有上传日期/解压密码，
+      但 6649/7953 条没填资源类型，板块粗）。
+    同一条资源在金山和飞书都有时，留在金山板块里更利于筛选。
+    没有链接的记录无法判重，一律保留，不能静默丢。
+    """
+    seen = set()
     result = []
-
-    dup_archive = 0     # 被「最近更新」吃掉的资源归档条目数（真正的链接重复）
-    added_hist = 0      # 本轮上游没有、靠本地历史补回来的老条目数
-
-    for group in (recent or [], history or [], archive or []):
+    dup = 0
+    for group in groups:
         for r in group:
             key = (r.get("u") or "").strip().rstrip("/").lower()
             if not key:
-                # 没链接的记录无法判重，直接保留，不能静默丢
                 result.append(r)
                 continue
             if key in seen:
-                if group is archive:
-                    dup_archive += 1
+                dup += 1
                 continue
-            if group is history:
-                added_hist += 1
-            seen[key] = r
+            seen.add(key)
             result.append(r)
+    return result, dup
 
-    return result, dup_archive, added_hist
 
-
-def main():
+def main(src="all"):
+    """抓取入口。src: "all"=全部源 / "kingshan1"=仅金山 / "feishu1"=仅飞书。"""
     t0 = time.time()
     # 先建库（幂等，不需要锁；SQLite 单文件，建表是毫秒级）
     try:
@@ -703,10 +960,11 @@ def main():
     except Exception as e:
         log(f"! 数据库初始化失败（封面/库功能会降级）：{e}", force=True)
     log("=" * 52, force=True)
-    log("开始抓取资源仓库", force=True)
+    log(f"开始抓取资源仓库（源：{src}）", force=True)
 
-    # ---- 前置检查：脚本存在 + 凭证有效（失效则扫码） ----
-    if not os.path.exists(KDOCS_CLI):
+    # ---- 前置检查：脚本存在 + 凭证有效（失效则扫码）----
+    # 凭证属于金山1/金山2（都走 kdocs-cli）；飞书走 lark-cli 自己的登录态
+    if src in ("all", "kingshan1", "kingshan2") and not os.path.exists(KDOCS_CLI):
         log(f"✗ 找不到 kdocs-cli：{KDOCS_CLI}", force=True)
         write_status("error", f"找不到 kdocs-cli：{KDOCS_CLI}")
         return 2
@@ -717,133 +975,255 @@ def main():
         return 6
 
     try:
-        return _run(t0)
+        return _run(t0, src)
     finally:
         release_lock()
 
 
-def _run(t0):
-    """实际抓取流程（已持有锁）。"""
-    if not ensure_auth():
+def _run(t0, src="all"):
+    """实际抓取流程（已持有锁）。每个源独立容错：失败的源沿用上次数据，
+    成功的源正常更新，绝不因为一个上游挂掉而丢另一个源的数据。"""
+    # 金山1/金山2 凭证检查（飞书走 lark-cli 自己的登录态，失败按源报错）
+    if src in ("all", "kingshan1", "kingshan2") and not ensure_auth():
         return 3
 
     os.makedirs(DATA_DIR, exist_ok=True)
 
-    # ---- 逐表抓取 ----
-    # 策略：已抓到的表用新数据；本轮失败的表沿用上一次成功的数据（增量保留）。
-    # 上游接口有累计配额限制（约 5000 条/窗口），一次全量抓常常抓不完；
-    # 靠「增量更新」机制，多跑几轮就能把全部板块都拿到，且数据永不残缺。
-    records = []          # 扁平记录，供界面用
-    board_stat = []
-    failed = []
-    reused = []
-
-    # 读取上一次的完整数据，供本轮失败的表回填
-    prev_by_board = {}
-    prev_recent = []          # 上次的「最近更新」记录，本轮抓失败时回填
-    prev_meta = None
+    # ---- 读取上一次的完整数据，按来源分桶，供失败/未跑的源回填 ----
+    prev_by_board = {}    # 金山1 · 资源归档：按板块回填
+    prev_recent = []      # 金山1 · 最近更新：滚动窗口，历史必须留存
+    prev_feishu = []      # 飞书1
+    prev_ks2 = []         # 金山2
+    prev_manual = []      # 手动添加（界面逐条加的，同步时永远保留，不丢）
+    prev_tg = []          # 电报1（tg_fetch.py 采集）
     try:
         if os.path.exists(RECORDS_PATH):
             with open(RECORDS_PATH, "r", encoding="utf-8") as f:
                 prev = json.load(f)
             for r in prev:
-                if r.get("src") == "最近更新":
+                s = r.get("src")
+                if s == "最近更新":
                     prev_recent.append(r)
+                elif s == "飞书1":
+                    prev_feishu.append(r)
+                elif s == "金山2":
+                    prev_ks2.append(r)
+                elif s == "手动添加":
+                    prev_manual.append(r)
+                elif s == "电报1":
+                    prev_tg.append(r)
                 else:
                     prev_by_board.setdefault(r.get("b"), []).append(r)
-        if os.path.exists(META_PATH):
-            with open(META_PATH, "r", encoding="utf-8") as f:
-                prev_meta = json.load(f)
     except Exception as e:
         log(f"  ! 读取旧数据失败（不影响本轮）：{e}", force=True)
 
-    for idx, (sid, name) in enumerate(SHEETS, 1):
-        if idx > 1:
-            time.sleep(SHEET_GAP_SEC)       # 表间留间隔，减缓配额消耗
+    source_stat = {}      # 每个上游的同步结果，写进 meta 供界面提示
 
-        recs = None
-        for attempt in range(1, SHEET_TRIES + 1):
-            try:
-                recs = fetch_sheet(sid, name)
-                break
-            except Exception as e:
-                log(f"  ✗ [{name}] 第 {attempt} 轮失败：{e}", force=True)
-                if attempt < SHEET_TRIES:
-                    log(f"    冷却 {SHEET_COOLDOWN}s 后重试整表", force=True)
-                    time.sleep(SHEET_COOLDOWN)
-
-        # 本轮失败 → 回填上一次的数据
-        if recs is None:
-            old = prev_by_board.get(name) or []
-            if old:
-                records.extend(old)
-                board_stat.append({"name": name, "count": len(old)})
-                log(f"  [{idx:2d}/{len(SHEETS)}] {name:6s} {len(old):5d} 条  ← 沿用上次数据",
-                    force=True)
-                reused.append(name)
-            else:
-                failed.append(name)
-            continue
-
-        valid = 0
-        for r in recs:
-            url = (r.get("链接") or "").strip()
-            nm = (r.get("名称") or "").strip()
-            if not url and not nm:
-                continue
-            records.append({
-                "b": name,                                   # 板块
-                "n": nm,                                     # 名称
-                "u": url,                                    # 链接
-                "p": (r.get("网盘") or "").strip(),          # 网盘
-                "t": (r.get("标签") or "").strip(),          # 标签
-            })
-            valid += 1
-
-        board_stat.append({"name": name, "count": valid})
-        log(f"  [{idx:2d}/{len(SHEETS)}] {name:6s} {valid:5d} 条")
-
-    if failed:
-        # 有板块彻底没数据（既没抓到，也无旧数据可回填）→ 不覆盖，避免残缺
-        log(f"✗ 有 {len(failed)} 张表无数据：{failed}；未覆盖旧数据", force=True)
-        write_status("error", f"板块无数据：{', '.join(failed)}。已保留上次结果。")
-        return 4
-
-    if reused:
-        log(f"! 本轮 {len(reused)} 张表沿用了上次数据：{reused}", force=True)
-
-    if not records:
-        log("✗ 未取到任何记录，未覆盖旧数据", force=True)
-        write_status("error", "未取到任何记录，已保留上次数据。")
-        return 5
-
-    # ---- 抓「最近更新」（独立的一张表，资源归档里没有这些新条目） ----
-    # 失败不致命：回填上次的最近更新数据，保证合并结果不缺这块。
+    # ================= 源 1：金山1（资源归档 + 最近更新） =================
+    archive = None        # None = 本轮没跑成，合并时沿用上次数据
     recent = None
-    try:
-        time.sleep(SHEET_GAP_SEC)
-        recent = fetch_recent()
-    except Exception as e:
-        log(f"  ! 「最近更新」抓取失败：{e}（回填上次数据）", force=True)
-        recent = None
+    if src in ("all", "kingshan1"):
+        records = []          # 扁平记录，供界面用
+        failed = []
+        reused = []
 
+        for idx, (sid, name) in enumerate(SHEETS, 1):
+            if idx > 1:
+                time.sleep(SHEET_GAP_SEC)       # 表间留间隔，减缓配额消耗
+
+            recs = None
+            for attempt in range(1, SHEET_TRIES + 1):
+                try:
+                    recs = fetch_sheet(sid, name)
+                    break
+                except Exception as e:
+                    log(f"  ✗ [{name}] 第 {attempt} 轮失败：{e}", force=True)
+                    if attempt < SHEET_TRIES:
+                        log(f"    冷却 {SHEET_COOLDOWN}s 后重试整表", force=True)
+                        time.sleep(SHEET_COOLDOWN)
+
+            # 本轮失败 → 回填上一次的数据
+            if recs is None:
+                old = prev_by_board.get(name) or []
+                if old:
+                    records.extend(old)
+                    log(f"  [{idx:2d}/{len(SHEETS)}] {name:6s} {len(old):5d} 条  ← 沿用上次数据",
+                        force=True)
+                    reused.append(name)
+                else:
+                    failed.append(name)
+                continue
+
+            valid = 0
+            for r in recs:
+                url = (r.get("链接") or "").strip()
+                nm = (r.get("名称") or "").strip()
+                if not url and not nm:
+                    continue
+                records.append({
+                    "b": name,                                   # 板块
+                    "n": nm,                                     # 名称
+                    "u": url,                                    # 链接
+                    "p": (r.get("网盘") or "").strip(),          # 网盘
+                    "t": (r.get("标签") or "").strip(),          # 标签
+                })
+                valid += 1
+
+            log(f"  [{idx:2d}/{len(SHEETS)}] {name:6s} {valid:5d} 条")
+
+        if failed:
+            log(f"  ! [金山1] 有 {len(failed)} 张表彻底无数据：{failed}", force=True)
+        if reused:
+            log(f"! [金山1] 本轮 {len(reused)} 张表沿用了上次数据：{reused}", force=True)
+
+        if not records:
+            log("✗ [金山1] 未取到任何记录，本轮沿用上次数据", force=True)
+            source_stat["金山1"] = {
+                "ok": False, "fresh": False,
+                "count": sum(len(v) for v in prev_by_board.values()) + len(prev_recent),
+                "detail": "抓取失败，沿用上次数据",
+                "error": "未取到任何记录",
+            }
+        else:
+            archive = records
+
+            # ---- 抓「最近更新」（独立的一张表，资源归档里没有这些新条目）----
+            # 失败不致命：回填上次的最近更新数据，保证合并结果不缺这块。
+            try:
+                time.sleep(SHEET_GAP_SEC)
+                recent = fetch_recent()
+            except Exception as e:
+                log(f"  ! [金山1]「最近更新」抓取失败：{e}（回填上次数据）", force=True)
+                recent = None
+
+            if recent is None:
+                recent = prev_recent or []
+                if recent:
+                    log(f"  ! [金山1] 沿用上次「最近更新」{len(recent)} 条", force=True)
+            if not recent:
+                log("  ! [金山1] 本轮没有「最近更新」数据，仅使用资源归档", force=True)
+
+            detail = f"归档 {len(archive)} + 最近更新 {len(recent)}"
+            if reused:
+                detail += f"，{len(reused)} 张表沿用上次"
+            source_stat["金山1"] = {
+                "ok": not failed, "fresh": True,
+                "count": len(archive) + len(recent),
+                "detail": detail,
+                **({"error": f"板块无数据：{'、'.join(failed)}"} if failed else {}),
+            }
+    else:
+        source_stat["金山1"] = {
+            "ok": True, "fresh": False,
+            "count": sum(len(v) for v in prev_by_board.values()) + len(prev_recent),
+            "detail": "本轮未跑，沿用上次数据",
+        }
+
+    # ================= 源 2：飞书1（cunlove 共建 · 数据表） =================
+    feishu = None
+    if src in ("all", "feishu1"):
+        try:
+            feishu = fetch_feishu_all()
+        except Exception as e:
+            log(f"  ✗ [飞书1] 抓取失败：{e}（回填上次数据）", force=True)
+            feishu = None
+        if feishu:
+            source_stat["飞书1"] = {
+                "ok": True, "fresh": True,
+                "count": len(feishu), "detail": f"全量 {len(feishu)} 条",
+            }
+        else:
+            feishu = prev_feishu or []
+            source_stat["飞书1"] = {
+                "ok": False, "fresh": False, "count": len(feishu),
+                "detail": "抓取失败，沿用上次数据", "error": "抓取失败",
+            }
+    else:
+        source_stat["飞书1"] = {
+            "ok": True, "fresh": False, "count": len(prev_feishu),
+            "detail": "本轮未跑，沿用上次数据",
+        }
+
+    # ================= 源 3：金山2（影视类 9 个子表） =================
+    ks2 = None
+    if src in ("all", "kingshan2"):
+        try:
+            ks2 = fetch_kingshan2()
+        except Exception as e:
+            log(f"  ✗ [金山2] 抓取失败：{e}（回填上次数据）", force=True)
+            ks2 = None
+        if ks2:
+            source_stat["金山2"] = {
+                "ok": True, "fresh": True,
+                "count": len(ks2), "detail": f"全量 {len(ks2)} 条",
+            }
+        else:
+            ks2 = prev_ks2 or []
+            source_stat["金山2"] = {
+                "ok": False, "fresh": False, "count": len(ks2),
+                "detail": "抓取失败，沿用上次数据", "error": "抓取失败",
+            }
+    else:
+        source_stat["金山2"] = {
+            "ok": True, "fresh": False, "count": len(prev_ks2),
+            "detail": "本轮未跑，沿用上次数据",
+        }
+
+    # ---- 组装合并（没跑成/没跑的源已回填为上次数据）----
+    if archive is None:
+        archive = [r for rs in prev_by_board.values() for r in rs]
     if recent is None:
-        recent = prev_recent or []
-        if recent:
-            log(f"  ! 沿用上次「最近更新」{len(recent)} 条", force=True)
-    if not recent:
-        log("  ! 本轮没有「最近更新」数据，仅使用资源归档", force=True)
+        recent = prev_recent
+    if feishu is None:
+        feishu = prev_feishu
+    if ks2 is None:
+        ks2 = prev_ks2
+    # 历史最近更新只在金山本轮真正抓过时才作为独立组（否则与 recent 重复）
+    history = prev_recent if (src in ("all", "kingshan1") and recent is not prev_recent) else []
 
-    # ---- 合并去重（本轮最近更新 + 历史最近更新 + 资源归档）----
-    archived_count = len(records)
-    records, dup_count, added_hist = merge_records(records, recent, prev_recent)
-    if recent or prev_recent:
-        detail = f"资源归档 {archived_count} 条 + 最近更新 {len(recent)} 条"
-        if added_hist:
-            detail += f" + 历史补回 {added_hist} 条"
+    # 电报1：tg_fetch.py 的采集结果（data/tg_links.json）。文件存在就用最新，
+    # 没有/损坏时沿用上次记录，都不存在则视为未启用该源。
+    tg = prev_tg
+    if os.path.exists(TG_LINKS_PATH):
+        try:
+            with open(TG_LINKS_PATH, "r", encoding="utf-8") as f:
+                tg = json.load(f) or []
+            log(f"  [电报1] 读取采集结果 {len(tg)} 条")
+        except Exception as e:
+            log(f"  ! [电报1] 采集结果读取失败（沿用上次 {len(prev_tg)} 条）：{e}", force=True)
+            tg = prev_tg
+
+    # 手动添加放最前：用户亲手加的条目优先级最高，同链接的上游数据不会顶掉它
+    # （添加时已查重，正常不会重复；上游后来补发同链接时保用户编辑意图）。
+    archived_count = len(archive)
+    records, dup_count = merge_multi(
+        [prev_manual, recent, history, archive, ks2, feishu, tg])
+    if records:
+        detail = (f"金山归档 {archived_count} + 金山最近更新 {len(recent)}"
+                  f" + 飞书1 {len(feishu)} + 金山2 {len(ks2)}")
+        if len(prev_manual):
+            detail += f" + 手动添加 {len(prev_manual)}（保留）"
+        if len(tg):
+            detail += f" + 电报1 {len(tg)}"
         if dup_count:
             detail += f"，链接重复剔除 {dup_count} 条"
         log(f"  → 合并：{detail} = {len(records)} 条", force=True)
+    else:
+        log("✗ 所有源都没有数据，未覆盖旧数据", force=True)
+        write_status("error", "所有上游都没有数据，已保留上次数据。")
+        return 5
+
+    # ---- 智能重分类：把飞书只有名称的资源按标题语义归入统一板块 ----
+    # 规则见 smart_classify.py（本地词典 + 权重，零密钥可复现）。
+    # 归并飞书旧板块（编程/AI/书籍文章…）避免雷同；机构名写进标签。
+    # 金山1 正式板块不在重分类范围内，数据不动。
+    try:
+        import smart_classify
+        cls_stat, org_stat = smart_classify.reclassify(records)
+        log(f"  → 智能重分类：{len(cls_stat)} 个板块，识别机构标签 "
+            f"{sum(org_stat.values())} 处（{len(org_stat)} 家）", force=True)
+    except Exception as e:
+        log(f"  ! 智能重分类跳过（不影响数据）：{e}", force=True)
 
     # ---- 下载封面（仅「最近更新」有封面字段）----
     # 放在合并后：按链接 hash 命名，用同样的 hash 做本地缓存判断，
@@ -852,6 +1232,16 @@ def _run(t0):
         download_covers(records)
     except Exception as e:
         log(f"  ! 封面下载整体失败（不影响数据入库）：{e}", force=True)
+
+    # ---- 套用用户在界面里的手动编辑（user_edits.json 覆盖层）----
+    # 必须在重分类和封面下载之后：界面里改的板块/标签/名称/封面永远赢，
+    # 上游同步、智能分类都不能覆盖用户亲手改的内容。
+    try:
+        n_edit = apply_user_edits(records)
+        if n_edit:
+            log(f"  → 已套用界面手动编辑 {n_edit} 条（同步不覆盖）", force=True)
+    except Exception as e:
+        log(f"  ! 用户编辑套用失败（不影响同步）：{e}", force=True)
 
     # ---- 写入 SQLite 数据库（主存储）----
     fetched_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -865,13 +1255,11 @@ def _run(t0):
         pass
 
     # ---- 统计 ----
-    # 板块条数要在合并之后按实际记录重算：去重会吃掉少量资源归档条目，
-    # 沿用抓取时的计数会导致板块汇总和明细对不上。
+    # 板块条数在合并之后按实际记录重算（去重会吃掉少量重复条目）。
+    # 金山板块按 SHEETS 固定顺序在前，飞书等新板块按条数从多到少追加在后。
     from collections import Counter
     cnt = Counter(r["b"] for r in records)
-    board_stat = [{"name": b["name"], "count": cnt.pop(b["name"], 0)}
-                  for b in board_stat]
-    # 合并后新出现的板块（目前就是「最近更新」）按条数从多到少追加在后面
+    board_stat = [{"name": name, "count": cnt.pop(name, 0)} for _, name in SHEETS]
     for name, n in cnt.most_common():
         board_stat.append({"name": name, "count": n})
     board_stat = [b for b in board_stat if b["count"] > 0]
@@ -898,6 +1286,10 @@ def _run(t0):
     atomic_write(RECORDS_PATH, records)
 
     elapsed = round(time.time() - t0, 1)
+    # 停更提示写进每个源的状态里（界面同步完成后展示）
+    for _k, _note in SOURCE_STALE_NOTES.items():
+        if _k in source_stat:
+            source_stat[_k]["note"] = _note
     meta = {
         "fetched_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "total": total,
@@ -905,19 +1297,20 @@ def _run(t0):
         "platforms": dict(plat.most_common()),
         "tags": dict(tag.most_common(80)),
         "elapsed_sec": elapsed,
-        "source": "金山文档 · 资源仓库 / 资源归档.dbt + 最近更新.dbt",
+        "source": ("多上游合并：金山1（资源归档.dbt + 最近更新.dbt）"
+                   "+ 飞书1（cunlove 共建 · 数据表）+ 金山2（网盘资源分类汇总 · 影视9表）"),
         "sheets": len(SHEETS),
-        "archive_total": archived_count,       # 资源归档本轮条数
-        "recent_total": len(recent),          # 最近更新（上游当前窗口）条数
-        "recent_history": len(prev_recent),   # 本地保留的历史最近更新条数
-        "added_history": added_hist,          # 靠历史补回、上游已滚走的条数
-        "dup_removed": dup_count,             # 因链接完全重复被剔除的条数
+        "sources": source_stat,                # 每个上游的同步结果（界面提示用）
+        "archive_total": archived_count,       # 金山资源归档本轮条数
+        "recent_total": len(recent),           # 金山最近更新（上游当前窗口）条数
+        "feishu_total": len(feishu),           # 飞书1 本轮条数
+        "ks2_total": len(ks2),                 # 金山2 本轮条数
+        "dup_removed": dup_count,              # 因链接完全重复被剔除的条数
     }
     atomic_write(META_PATH, meta)
 
-    log(f"✓ 完成：{total} 条（资源归档 {archived_count} + 最近更新 {len(recent)}"
-        f"{' + 历史补回 ' + str(added_hist) if added_hist else ''}），耗时 {elapsed}s",
-        force=True)
+    log(f"✓ 完成：{total} 条（金山归档 {archived_count} + 金山最近更新 {len(recent)}"
+        f" + 飞书1 {len(feishu)} + 金山2 {len(ks2)}），耗时 {elapsed}s", force=True)
 
     # ---- 顺手导出 Excel（失败不影响主流程） ----
     try:
@@ -926,7 +1319,12 @@ def _run(t0):
     except Exception as e:
         log(f"  ! Excel 导出跳过：{e}")
 
-    write_status("ok", f"抓取成功：{total} 条，耗时 {elapsed}s")
+    # 有上游失败时仍算 ok（本地数据不残缺），但把哪个源出问题写清楚
+    bad = [f"{k}：{v['error']}" for k, v in source_stat.items() if v.get("error")]
+    if bad:
+        write_status("ok", f"同步完成：{total} 条；部分上游沿用旧数据 —— {'；'.join(bad)}")
+    else:
+        write_status("ok", f"抓取成功：{total} 条，耗时 {elapsed}s")
     return 0
 
 
@@ -1040,8 +1438,14 @@ def export_xlsx(records, meta):
 
 
 if __name__ == "__main__":
+    # 用法：python fetch.py [--src all|kingshan1|feishu1]，默认全部源
+    _src = "all"
+    if "--src" in sys.argv:
+        _i = sys.argv.index("--src")
+        if _i + 1 < len(sys.argv):
+            _src = sys.argv[_i + 1]
     try:
-        sys.exit(main())
+        sys.exit(main(_src))
     except KeyboardInterrupt:
         log("已中断", force=True)
         sys.exit(130)
