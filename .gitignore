@@ -5,6 +5,7 @@ data/meta.json
 data/status.json
 data/sync.log
 data/user_edits.json
+data/_last_auto_sync
 data/serve.log
 data/fetch.log
 data/fetch.stdout.log

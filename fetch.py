@@ -1026,8 +1026,17 @@ def _run(t0, src="all"):
         records = []          # 扁平记录，供界面用
         failed = []
         reused = []
+        quota_dead = False    # 金山接口当日配额用尽 → 剩余表全部沿用上次数据
 
         for idx, (sid, name) in enumerate(SHEETS, 1):
+            # 配额用尽：剩余表不再请求（反正都是同样的错），全部沿用上次数据
+            if quota_dead:
+                old = prev_by_board.get(name) or []
+                if old:
+                    records.extend(old)
+                    reused.append(name)
+                continue
+
             if idx > 1:
                 time.sleep(SHEET_GAP_SEC)       # 表间留间隔，减缓配额消耗
 
@@ -1038,6 +1047,13 @@ def _run(t0, src="all"):
                     break
                 except Exception as e:
                     log(f"  ✗ [{name}] 第 {attempt} 轮失败：{e}", force=True)
+                    es = str(e)
+                    if ("次数已用尽" in es) or ("429001" in es):
+                        # 当日配额耗尽要到明早才恢复，冷却重试只是白烧时间
+                        quota_dead = True
+                        log("    ⏸ 接口今日配额已用尽（次日 08:00 恢复），停止重试，"
+                            "其余表沿用上次数据", force=True)
+                        break
                     if attempt < SHEET_TRIES:
                         log(f"    冷却 {SHEET_COOLDOWN}s 后重试整表", force=True)
                         time.sleep(SHEET_COOLDOWN)

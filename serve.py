@@ -1220,25 +1220,47 @@ def api_tg(d):
 
 
 # ---- 内置定时抓取：服务开着就自动更新（不再依赖单独的后台调度进程） ----
-AUTO_INTERVAL_HOURS = 6      # 抓取间隔（小时）
+AUTO_INTERVAL_HOURS = 24     # 抓取间隔（小时）：每天最多自动同步一次
 AUTO_FIRST_DELAY_MIN = 2     # 启动后首次抓取延迟（分钟）
+AUTO_LAST_PATH = os.path.join(DATA_DIR, "_last_auto_sync")   # 上次自动同步时间戳（跨重启）
+
+
+def _read_last_auto():
+    try:
+        with open(AUTO_LAST_PATH) as f:
+            return float(f.read().strip())
+    except Exception:
+        return 0.0
+
+
+def _write_last_auto():
+    """开始自动抓取前先记账：服务重启也不会在 24h 内重复跑。"""
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(AUTO_LAST_PATH, "w") as f:
+            f.write(str(time.time()))
+    except Exception:
+        pass
 
 
 def auto_loop():
-    """定时抓取线程。服务一开着，数据就会自己保持新鲜。"""
-    _slog(f"定时抓取已启动：每 {AUTO_INTERVAL_HOURS} 小时一次，"
+    """定时抓取线程。每天最多自动同步一次；手动点「同步上游」随时可用、不受影响。"""
+    _slog(f"定时抓取已启动：每 {AUTO_INTERVAL_HOURS} 小时一次（每天最多一次），"
           f"首次 {AUTO_FIRST_DELAY_MIN} 分钟后")
     time.sleep(AUTO_FIRST_DELAY_MIN * 60)
     while True:
-        # 已有同步在跑（用户手点或上一轮未完）就跳过本轮
-        with _sync_lock:
-            busy = _sync["running"]
-        if not busy:
-            _slog("定时抓取开始")
-            try:
-                start_sync()
-            except Exception as e:
-                _slog(f"定时抓取启动失败 {e!r}")
+        # 距上次自动同步不足一个周期（如中途重启过服务）→ 本轮跳过
+        if time.time() - _read_last_auto() >= AUTO_INTERVAL_HOURS * 3600:
+            # 已有同步在跑（用户手点）就跳过本轮，绝不和手动同步抢锁
+            with _sync_lock:
+                busy = _sync["running"]
+            if not busy:
+                _slog("定时抓取开始")
+                _write_last_auto()   # 先记账再跑，卡死/重启也不会重复
+                try:
+                    start_sync()
+                except Exception as e:
+                    _slog(f"定时抓取启动失败 {e!r}")
         time.sleep(AUTO_INTERVAL_HOURS * 3600)
 
 
