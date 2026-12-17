@@ -807,20 +807,35 @@ def api_import_xlsx(d):
             return {"ok": False, "message": "抓取任务运行中，请稍后再试"}
         records = _read_json(RECORDS_PATH) or []
         have = {(r.get("u") or "").strip() for r in records}
-        added, skipped = 0, 0
+        rec_by_url = {(r.get("u") or "").strip(): r for r in records}
+        added, skipped, cov_patched = 0, 0, 0
         for r in imported:
             if r["u"] in have:
                 skipped += 1
+                # 已存在的记录也要补挂封面：上游同步可能因配额用尽跳过封面下载，
+                # 老记录缺 cov_path；导入解出的封面图按同一链接哈希命名，正好补上。
+                # 只补封面，不动其他字段（去重承诺：已有的不覆盖）。
+                if r.get("cov_path"):
+                    old = rec_by_url.get(r["u"])
+                    if old is not None:
+                        cur = old.get("cov_path") or ""
+                        cur_ok = False
+                        if cur:
+                            fp = os.path.join(DATA_DIR, cur.lstrip("/").replace("/", os.sep))
+                            cur_ok = os.path.exists(fp)
+                        if not cur_ok:
+                            old["cov_path"] = r["cov_path"]
+                            cov_patched += 1
                 continue
             records.append(r)
             have.add(r["u"])
             added += 1
-        if not added:
-            return {"ok": True, "added": 0, "skipped": skipped,
+        if not added and not cov_patched:
+            return {"ok": True, "added": 0, "skipped": skipped, "cov_patched": 0,
                     "total": len(records),
-                    "message": f"清单里 {skipped} 条全部已存在，没有新增"}
+                    "message": f"清单里 {skipped} 条全部已存在，封面也已是最新，没有需要更新的"}
 
-        # 原子写 records.json
+        # 原子写 records.json（新增 + 给已有记录补挂封面，两种情况都要落盘）
         tmp = RECORDS_PATH + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(records, f, ensure_ascii=False, separators=(",", ":"))
@@ -858,14 +873,18 @@ def api_import_xlsx(d):
         except Exception as e:
             _slog(f"import-xlsx meta 重算失败：{e}")
 
-    _slog(f"Excel 导入：新增 {added}，跳过重复 {skipped}，封面 {covers_restored} 张，总数 {len(records)}")
+    _slog(f"Excel 导入：新增 {added}，跳过重复 {skipped}，补挂封面 {cov_patched}，"
+          f"解包封面 {covers_restored} 张，总数 {len(records)}")
     msg = f"✓ 导入完成：新增 {added} 条"
     if skipped:
         msg += f"，跳过重复 {skipped} 条"
     if covers_restored:
         msg += f"，还原封面 {covers_restored} 张"
+    if cov_patched:
+        msg += f"，为已有记录补挂封面 {cov_patched} 条"
     return {"ok": True, "added": added, "skipped": skipped,
-            "covers": covers_restored, "total": len(records), "message": msg}
+            "covers": covers_restored, "cov_patched": cov_patched,
+            "total": len(records), "message": msg}
 
 
 def api_check_link(d):
