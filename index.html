@@ -272,7 +272,7 @@ tr.src-tg:hover{background:#e1f3f7}
       <span>GitHub</span>
     </a>
     <a class="btn" id="btnXlsx" href="/download"
-       title="下载本地整理好的完整清单（两个来源合并去重后的 5474 条，16 个 sheet：全部资源 + 板块/平台/标签汇总 + 各板块分表 + 最近更新）。每次同步成功后自动重新生成，点这里拿到的永远是最新版">下载 Excel</a>
+       title="下载本地整理好的完整清单（全部资源 + 各板块分表 + 板块/平台/标签汇总 + 最近更新）。每次同步成功后自动重新生成，点这里拿到的永远是最新版">下载 Excel</a>
     <button class="btn ks1" id="btnSyncKS" title="从金山文档上游重新抓取（资源归档 5300+ 条 + 最近更新 + 封面，联网约 3 分钟）。凭证失效时会给出 WPS 授权链接">同步上游（金山1）</button>
     <button class="btn fs1" id="btnSyncFS" title="从飞书多维表格上游重新抓取（cunlove.cn 资源共建 · 数据表 7900+ 条，联网约 1 分钟）。上游疑似停更，但每次仍会照常抓">同步上游（飞书1）</button>
     <button class="btn ks2" id="btnSyncKS2" title="从金山文档影视类上游重新抓取（国剧/欧美剧/电影/纪录片等 9 张表）。上游已停更（2026/03/30），首次已拉全数据，之后同步保持更新检查">同步上游（金山2）</button>
@@ -533,6 +533,12 @@ async function boot(){
   }catch(e){ /* 网络异常按空数据处理 */ }
 
   initUI();
+  /* 「下载 Excel」悬停提示：数字随当前数据动态生成，不再写死 */
+  if (META && META.total){
+    $('btnXlsx').title = '下载本地整理好的完整清单（共 ' + META.total.toLocaleString()
+      + ' 条：全部资源 + 各板块分表 + 板块/平台/标签汇总 + 最近更新）。'
+      + '每次同步成功后自动重新生成，点这里拿到的永远是最新版';
+  }
   $('boot').style.display = 'none';
   ['top','panel','result'].forEach(id => $(id).style.display = '');
   apply();
