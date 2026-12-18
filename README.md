@@ -9,6 +9,7 @@
 <a href="https://github.com/rachavip/PanVault/pkgs/container/panvault"><img src="https://img.shields.io/badge/ghcr.io-rachavip%2Fpanvault-2496ED?logo=docker&logoColor=white&style=flat-square" alt="ghcr"></a>
 <img src="https://img.shields.io/badge/docker%20compose-v2-2496ED?style=flat-square" alt="compose">
 <img src="https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white&style=flat-square" alt="python">
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-PanVault%20Custom-8A7256?style=flat-square" alt="license"></a>
 </p>
 </div>
 
@@ -54,3 +55,11 @@ Python 3.12 + 原生 HTML / CSS / JavaScript，使用 SQLite 与 JSON 保存查�
 ## 版本
 
 版本号以仓库根目录的 `version.json` 为准，应用页面可显示当前版本并检查更新。
+
+## License
+
+本项目采用 [PanVault 自定义许可](LICENSE)。
+
+**Copyright (c) 2026 PanVault 作者（rachavip）。保留所有权利。**
+
+允许免费使用与修改自用；再分发须保留项目名称、Logo、版本信息与版权声明。禁止换皮冒充原创，以及未经许可的商业转售。
