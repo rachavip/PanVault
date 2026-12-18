@@ -1,7 +1,8 @@
 # 云端备份请在 data/cloud_backup.json 中配置。
 services:
   panvault:
-    image: ghcr.chenby.cn/rachavip/panvault:latest
+    image: ghcr.io/rachavip/panvault:latest
+    # 直连正常的网络可改回 image: ghcr.chenby.cn/rachavip/panvault:latest
     container_name: panvault
     ports:
       - "8765:8765"
