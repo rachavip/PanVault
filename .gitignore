@@ -22,6 +22,10 @@ data/tg_config.json
 data/tg_session*
 data/tg_links.json
 
+# 本机启动文件仅保留在本地，不进入仓库
+*.bat
+使用说明.md
+
 # Python
 __pycache__/
 *.pyc

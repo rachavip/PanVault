@@ -17,7 +17,5 @@ data/serve.pid
 data/covers/
 __pycache__/
 *.pyc
-*.bat
 NAS部署包/
 *.tar.gz
-使用说明.md

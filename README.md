@@ -71,11 +71,11 @@ docker compose pull && docker compose up -d
 - **备份范围**：`records.json`、`covers/`、`user_edits.json` + 一份 `manifest.json`（记录导出时间/条数/封面数）；不备份 `resources.db`（可由清单重建）、Excel、登录凭证、电报会话、云端密钥和日志。
 - **封面增量备份**：逐张比较远端对象大小与 ETag/MD5 内容指纹，完全相同的封面直接跳过，只上传新增或变化的封面；远端多余封面会清理。清单、编辑层和清单指纹文件仍整体更新。
 - **恢复方式**：有链接的记录按网盘链接合并去重，已有的不动、没有的还原，不删除现有数据；无链接记录按完整内容指纹和出现次数合并，避免漏恢复或重复添加。空目录恢复时会自动创建 SQLite 表并重建查询库。
-- **独立配置文件**：复制项目根目录的 `cloud_backup.example.json` 为 `data/cloud_backup.json`，再填入自己的参数。Windows 与 NAS 使用相同文件位置和格式；NAS 的 `./data` 已挂载进容器，无需改镜像。
+- **独立配置文件**：复制项目根目录的 `cloud_backup.example.json` 为 `data/cloud_backup.json`，再填入自己的参数；NAS 的 `./data` 已挂载进容器，无需改镜像。
 - **安全**：`data/cloud_backup.json` 已被 `.gitignore` 和 `.dockerignore` 排除，不上传 GitHub、不打进镜像，也不参与云端备份。同名环境变量仍可临时覆盖文件配置。
 - **网络容错**：上传、下载和删除带自动重试，网络瞬时中断后可重新点击备份；只有写入 `manifest.json` 才代表一次完整备份。
 
-模板中的 NAS `prefix` 为 `panvault/nas`；Windows 使用时改为 `panvault/win`，两端互不覆盖。B2 桶建议设为私有，并将文件生命周期设为只保留最后版本，避免旧版本继续占用空间。
+模板中的 NAS `prefix` 为 `panvault/nas`。B2 桶建议设为私有，并将文件生命周期设为只保留最后版本，避免旧版本继续占用空间。
 
 未配置时按钮照常显示，点击会提示缺少配置，不影响其他功能。
 
@@ -96,7 +96,3 @@ Token 有效期约 7~30 天。失效后同步会报错并出现「扫码登录�
 ├── .github/workflows/    # Actions：源码检查 + 镜像自动构建发布
 └── data/                 # 数据卷（git 不入库，含授权后的凭证存储 data/kdocs/）
 ```
-
-## 无 Docker 的本机部署
-
-Windows 双击「一键启动打开查询界面.bat」；飞牛 NAS 见 `NAS部署包/`（SSH 脚本部署）。
