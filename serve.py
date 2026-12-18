@@ -1663,8 +1663,17 @@ def main():
             webbrowser.open(url)
         threading.Thread(target=open_later, daemon=True).start()
 
-    # 内置定时抓取：服务在跑，数据就自动保持最新
-    if "--no-auto" not in sys.argv:
+    # 内置定时抓取：服务在跑，数据就自动保持最新。
+    # 关闭方式（三选一）：
+    #   1. 命令行参数 --no-auto
+    #   2. 环境变量 AUTO_SYNC=off（docker-compose 里配 environment 最方便）
+    #   3. .env / 启动脚本里 export AUTO_SYNC=off
+    _auto_off = ("--no-auto" in sys.argv) or (
+        os.environ.get("AUTO_SYNC", "").strip().lower()
+        in ("off", "0", "false", "no", "disabled"))
+    if _auto_off:
+        print("自动同步：已关闭（AUTO_SYNC=off），数据更新请手动点「同步上游」或导入还原")
+    else:
         threading.Thread(target=auto_loop, daemon=True).start()
 
     try:
