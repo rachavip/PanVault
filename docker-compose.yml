@@ -1,42 +1,13 @@
-# PanVault（盘仓）· docker-compose 部署
-#
-# 用法（NAS 上两行）：
-#   docker compose pull && docker compose up -d
-#
-# 凭证：**不需要配置任何 token / .env**。
-#   页面永远先出来 → 点「同步上游」→ 网页直接给出 WPS 授权链接
-#   → 在任意浏览器（手机/电脑）打开并确认登录 → token 自动存进
-#   ./data/kdocs/ → 自动抓取数据。之后每天自动一次轻量同步（仅「最近更新」），
-#   每 7 天自动刷一次资料归档。
-#
-# 数据全部持久化在宿主机 data/ 目录，容器重建不丢。
-
+# 云端备份请在 data/cloud_backup.json 中配置。
 services:
   panvault:
-    # 国内 NAS 直连 ghcr.io 会超时，默认用实测可匿名拉取的加速线路；
-    # 直连正常的网络可改回 ghcr.io/rachavip/panvault:latest
     image: ghcr.chenby.cn/rachavip/panvault:latest
     container_name: panvault
     ports:
       - "8765:8765"
     volumes:
-      # 查询数据（records.json / resources.db / covers）
       - ./data:/app/data
-      # WPS 凭证持久化：扫码登录成功后 token 存这里，容器重建不丢
       - ./data/kdocs:/root/.kdocs-cli
     environment:
-      # 可选：关闭自动定时同步（想靠「导入还原」备份包恢复数据、
-      # 或只想手动点「同步上游」更新时用）。off/0/false/no/disabled 均可关闭。
       - AUTO_SYNC=on
-      # ---- 云端备份（可选，Backblaze B2 / S3 兼容）----
-      # 推荐：复制项目根目录 cloud_backup.example.json 为 data/cloud_backup.json，
-      # 在其中填写密钥。./data 已挂载进容器，密钥不进仓库、不打进镜像。
-      # 模板默认使用 NAS 专用前缀，避免不同设备的备份互相覆盖。
-      # 也可用下列同名环境变量临时覆盖文件配置：
-      # - R2_ACCESS_KEY_ID=你的普通应用密钥keyID
-      # - R2_SECRET_ACCESS_KEY=你的普通应用密钥applicationKey
-      # - R2_BUCKET=你的桶名
-      # - R2_PREFIX=panvault/nas
-      # - R2_ENDPOINT=https://s3.us-east-005.backblazeb2.com
-      # - R2_REGION=us-east-005
     restart: unless-stopped
