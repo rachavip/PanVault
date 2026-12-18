@@ -646,6 +646,9 @@ def init_db():
 
 def save_to_db(records, fetched_at):
     """全量重建入库（每次同步后调用）。DELETE + INSERT 保证和上游一致。"""
+    # 空机恢复时 data/resources.db 可能还不存在，必须先幂等建表；
+    # 否则清单和封面能恢复，SQLite 却只有空文件，查询功能无法使用。
+    init_db()
     conn = sqlite3.connect(DB_PATH)
     conn.execute("DELETE FROM resources")
     conn.executemany(

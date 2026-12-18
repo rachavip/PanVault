@@ -890,7 +890,8 @@ def api_import_xlsx(d):
 # ================= R2 云端备份（boto3 / S3 兼容） =================
 # 只备份：records.json、covers/、user_edits.json + 一份 manifest.json。
 # 不备份：resources.db（可由清单重建）、xlsx、kdocs 凭证、tg_*、日志、配额。
-# 密钥全部来自环境变量，不进仓库、不进镜像；浏览器不直连 R2，由本服务端收发。
+# 密钥默认来自 data/cloud_backup.json，环境变量仅作覆盖；不进仓库、不进镜像。
+# 浏览器不直连云端，由本服务端收发。
 
 R2_RECORDS = "records.json"
 R2_EDITS = "user_edits.json"
@@ -1029,11 +1030,14 @@ def api_r2_status(d):
         "local": {"count": len(records), "covers": len(local_covers),
                   "mtime": _mtime(RECORDS_PATH)},
         "remote": remote,
+        # 仅用于页面展示备份去向，不包含任何密钥。
+        "destination": {"endpoint": cfg["endpoint"], "bucket": cfg["bucket"],
+                        "prefix": cfg["prefix"]},
     }
 
 
 def api_r2_backup(d):
-    """备份当前清单 + 封面 + 编辑层到 R2；远端旧封面清理掉，只留最新一份。"""
+    """备份清单 + 封面 + 编辑层；封面按内容增量上传，相同文件不重传。"""
     cfg, missing = _r2_config()
     if missing:
         return {"ok": False, "configured": False,
@@ -1059,30 +1063,38 @@ def api_r2_backup(d):
                       Body=edits_bytes, ContentType="application/json")
 
         cover_prefix = _r2_key(cfg, R2_COVER_PREFIX)
-        remote_covers = set()
+        remote_covers = {}
         paginator = s3.get_paginator("list_objects_v2")
         for page in paginator.paginate(Bucket=cfg["bucket"], Prefix=cover_prefix):
             for obj in page.get("Contents", []):
                 fn = obj["Key"][len(cover_prefix):]
                 if fn:
-                    remote_covers.add(fn)
+                    remote_covers[fn] = obj
 
-        uploaded = 0
+        import hashlib
+        uploaded = unchanged = 0
         for fn in local_covers:
-            # 读成 bytes 再上传：重试时文件流不会停留在末尾，避免重试传成空文件。
+            # 读成 bytes：既便于重试，也能计算内容指纹。
             with open(os.path.join(cdir, fn), "rb") as f:
                 data = f.read()
+            remote = remote_covers.get(fn)
+            etag = (remote.get("ETag") or "").strip('"') if remote else ""
+            # 本功能一律用 put_object 上传完整小文件，B2 返回的 ETag 是内容 MD5。
+            # 文件名相同且大小、MD5 都相同，说明内容没变，不再上传几十 MB 旧封面。
+            if (remote and remote.get("Size") == len(data)
+                    and etag == hashlib.md5(data).hexdigest()):
+                unchanged += 1
+                continue
             _r2_call(s3.put_object, Bucket=cfg["bucket"], Key=cover_prefix + fn, Body=data)
             uploaded += 1
 
         pruned = 0
-        for fn in remote_covers - local_set:
+        for fn in set(remote_covers) - local_set:
             _r2_call(s3.delete_object, Bucket=cfg["bucket"], Key=cover_prefix + fn)
             pruned += 1
 
-        import hashlib
         manifest = {
-            "version": "3.0.0",
+            "version": (_read_json(os.path.join(BASE_DIR, "version.json")) or {}).get("version", "unknown"),
             "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "local_ts": time.time(),
             "count": len(records),
@@ -1098,13 +1110,15 @@ def api_r2_backup(d):
         _slog(f"R2 备份失败：{e}")
         return {"ok": False, "configured": True, "message": f"备份到云端失败：{e}"}
 
-    _slog(f"R2 备份完成：清单 {len(records)}，封面 {uploaded}，"
-          f"清理旧封面 {pruned}，编辑 {len(edits)}")
-    msg = (f"✓ 已备份到云端：清单 {len(records)} 条，封面 {uploaded} 张")
+    _slog(f"R2 备份完成：清单 {len(records)}，新传封面 {uploaded}，"
+          f"相同跳过 {unchanged}，清理旧封面 {pruned}，编辑 {len(edits)}")
+    msg = (f"✓ 已备份到云端：清单 {len(records)} 条，"
+           f"新传封面 {uploaded} 张，相同封面跳过 {unchanged} 张")
     if pruned:
         msg += f"，清理旧封面 {pruned} 张"
     return {"ok": True, "configured": True, "count": len(records),
-            "covers": uploaded, "pruned": pruned, "edits": len(edits),
+            "covers": uploaded, "unchanged": unchanged, "pruned": pruned,
+            "edits": len(edits), "total_covers": len(local_covers),
             "exported_at": manifest["exported_at"], "message": msg}
 
 

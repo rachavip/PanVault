@@ -7,6 +7,7 @@ data/sync.log
 data/user_edits.json
 data/_kdocs_quota.json
 data/_last_auto_sync
+data/_last_full_ok
 data/cloud_backup.json
 data/serve.log
 data/fetch.log

@@ -9,6 +9,7 @@ data/tg_session*
 data/tg_links.json
 data/kdocs/
 data/_kdocs_quota.json
+data/_last_full_ok
 data/user_edits.json
 data/*.xlsx
 data/*.log
