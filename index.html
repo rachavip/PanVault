@@ -289,6 +289,8 @@ tr.src-tg:hover{background:#e1f3f7}
     <a class="btn" id="btnXlsx" href="/download"
        title="仅下载 Excel 清单（不含封面图）。要连封面一起备份请用「导出备份」">下载 Excel</a>
     <button class="btn" id="btnImport" title="导入备份包（zip，含封面）或纯 Excel 清单：按网盘链接去重，已有的跳过、没有的还原（含板块/标签/来源/简介/封面）">导入还原</button>
+    <button class="btn" id="btnR2Backup" title="把当前清单、封面和你的编辑记录备份到 Backblaze B2。密钥保存在服务端 data/cloud_backup.json，浏览器不直连云端">☁ 备份到云端</button>
+    <button class="btn" id="btnR2Restore" title="从云端拉取最近一次备份：按网盘链接合并去重，已有的不动、没有的还原；不会删除现有数据">⤓ 从云端恢复</button>
     <input type="file" id="importFile" accept=".zip,.xlsx" style="display:none">
     <button class="btn ks1" id="btnSyncKS" title="从金山文档抓取：资料归档 11 表 + 最近更新 + 封面（消耗配额较多，约半天免费额度）。资料类变化少，日常不必天天拉——自动任务每天只拉「最近更新」、每 7 天自动刷一次归档。想立刻刷归档时再点这个">同步上游（金山1）</button>
     <button class="btn fs1" id="btnSyncFS" title="飞书1 上游已停更（2026-01 后无新数据），自动同步已不再拉取；手动点也基本没有新内容，仅在怀疑有补录时才需要">同步上游（飞书1）</button>
@@ -576,6 +578,7 @@ async function boot(){
     showStatusBanner();
   }
   checkVersion();
+  refreshR2Hint();
 }
 
 /* ---------- 导入还原：备份包（zip 含封面）或纯 Excel 清单 → 按链接去重合并 ---------- */
@@ -619,6 +622,47 @@ $('importFile').addEventListener('change', () => {
     $('importFile').value = '';
   };
   rd.readAsDataURL(f);
+});
+
+/* ---------- R2 云端备份 / 恢复（手动按钮） ---------- */
+async function r2Status(){
+  try{ return await postJSON('/api/r2-status', {}); }catch(e){ return null; }
+}
+async function refreshR2Hint(){
+  const st = await r2Status();
+  const btn = $('btnR2Backup');
+  if (!btn) return;
+  if (!st || !st.configured){
+    btn.title = '云端备份未配置：请复制 cloud_backup.example.json 为 data/cloud_backup.json，并填写其中的参数';
+    return;
+  }
+  const r = st.remote;
+  if (r && r.exported_at){
+    btn.title = '最近一次云端备份：' + r.exported_at + '（清单 ' + (r.count || 0) + ' 条，封面 ' + (r.covers || 0) + ' 张）';
+  }else{
+    btn.title = '云端备份已配置，但还没有备份；点此备份到云端';
+  }
+}
+$('btnR2Backup').addEventListener('click', async () => {
+  const btn = $('btnR2Backup');
+  btn.disabled = true; const old = btn.textContent; btn.textContent = '备份中…';
+  try{
+    const j = await postJSON('/api/r2-backup', {});
+    alert(j.message || (j.ok ? '备份完成' : '备份失败'));
+    refreshR2Hint();
+  }catch(e){ alert('备份请求失败：' + e.message); }
+  btn.disabled = false; btn.textContent = old;
+});
+$('btnR2Restore').addEventListener('click', async () => {
+  if (!confirm('从云端恢复最近一次备份？\n\n· 按网盘链接合并去重：已有的不动，没有的还原\n· 不会删除现有数据\n· 恢复后刷新页面生效')) return;
+  const btn = $('btnR2Restore');
+  btn.disabled = true; const old = btn.textContent; btn.textContent = '恢复中…';
+  try{
+    const j = await postJSON('/api/r2-restore', {});
+    if (j.ok){ alert(j.message); location.reload(); }
+    else { alert(j.message || '恢复失败'); }
+  }catch(e){ alert('恢复请求失败：' + e.message); }
+  btn.disabled = false; btn.textContent = old;
 });
 
 /* 首次部署/空库：引导完成授权抓取 */

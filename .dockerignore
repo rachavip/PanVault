@@ -3,6 +3,14 @@ data/records.json
 data/resources.db
 data/meta.json
 data/status.json
+data/cloud_backup.json
+data/tg_config.json
+data/tg_session*
+data/tg_links.json
+data/kdocs/
+data/_kdocs_quota.json
+data/user_edits.json
+data/*.xlsx
 data/*.log
 data/serve.pid
 data/covers/

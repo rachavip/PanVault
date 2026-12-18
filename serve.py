@@ -887,6 +887,397 @@ def api_import_xlsx(d):
             "total": len(records), "message": msg}
 
 
+# ================= R2 云端备份（boto3 / S3 兼容） =================
+# 只备份：records.json、covers/、user_edits.json + 一份 manifest.json。
+# 不备份：resources.db（可由清单重建）、xlsx、kdocs 凭证、tg_*、日志、配额。
+# 密钥全部来自环境变量，不进仓库、不进镜像；浏览器不直连 R2，由本服务端收发。
+
+R2_RECORDS = "records.json"
+R2_EDITS = "user_edits.json"
+R2_MANIFEST = "manifest.json"
+R2_COVER_PREFIX = "covers/"
+R2_CONFIG_PATH = os.path.join(DATA_DIR, "cloud_backup.json")
+
+
+def _r2_config():
+    """读取云端备份配置；返回 (cfg, missing_list)。
+
+    默认从本地独立文件 data/cloud_backup.json 读取，Windows 与 NAS 一致；
+    同名环境变量可临时覆盖文件值。配置文件已在 .gitignore 中排除，不进仓库、
+    不打进镜像，也不会被备份到云端。
+    """
+    saved = _read_json(R2_CONFIG_PATH)
+    if not isinstance(saved, dict):
+        saved = {}
+
+    def setting(file_key, env_key, default=""):
+        value = os.environ.get(env_key)
+        if value is None or not str(value).strip():
+            value = saved.get(file_key, default)
+        return str(value).strip()
+
+    cfg = {
+        "account_id": setting("account_id", "R2_ACCOUNT_ID"),
+        "access_key": setting("access_key_id", "R2_ACCESS_KEY_ID"),
+        "secret_key": setting("secret_access_key", "R2_SECRET_ACCESS_KEY"),
+        "bucket": setting("bucket", "R2_BUCKET"),
+        "prefix": (setting("prefix", "R2_PREFIX", "panvault").strip("/") or "panvault"),
+        "endpoint": setting("endpoint", "R2_ENDPOINT"),
+        # 非 Cloudflare R2 的 S3 兼容服务（如 Backblaze B2）需填写对应区域名；
+        # 留空时沿用 R2 的 "auto"。
+        "region": (setting("region", "R2_REGION") or "auto"),
+    }
+    missing = [k for k in ("access_key", "secret_key", "bucket") if not cfg[k]]
+    if not cfg["endpoint"] and cfg["account_id"]:
+        cfg["endpoint"] = f"https://{cfg['account_id']}.r2.cloudflarestorage.com"
+    if not cfg["endpoint"] and "endpoint" not in missing:
+        missing.append("account_id")
+    return cfg, missing
+
+
+def _r2_client(cfg):
+    import boto3
+    from botocore.config import Config as BotoConfig
+    return boto3.client(
+        "s3",
+        endpoint_url=cfg["endpoint"],
+        aws_access_key_id=cfg["access_key"],
+        aws_secret_access_key=cfg["secret_key"],
+        region_name=cfg["region"],
+        config=BotoConfig(
+            retries={"max_attempts": 8, "mode": "adaptive"},
+            connect_timeout=15,
+            read_timeout=60,
+            max_pool_connections=4,
+        ),
+    )
+
+
+def _r2_key(cfg, name):
+    return f"{cfg['prefix']}/{name}"
+
+
+def _r2_call(fn, *args, **kwargs):
+    """对单个 S3 调用做应用层重试，吸收 SSL EOF / 连接重置等瞬时网络错误。
+
+    boto3 自带的 retries 只覆盖部分可重试错误；对上传/下载流式 Body 时的
+    SSLError、ConnectionError 需要在这里补一层，否则长城宽带等抖动环境下
+    173 张封面传到一半就会整体失败。
+    """
+    import time as _t
+    last = None
+    for attempt in range(5):
+        try:
+            return fn(*args, **kwargs)
+        except Exception as e:
+            name = type(e).__name__
+            transient = ("SSLError", "ConnectionError", "ConnectTimeoutError",
+                         "ReadTimeoutError", "EndpointConnectionError",
+                         "IncompleteRead", "ConnectionClosedError")
+            # botocore 把这些包成多种类型，用名字匹配兜底
+            msg = str(e)
+            is_net = any(t in name for t in transient) or any(
+                s in msg for s in ("UNEXPECTED_EOF", "EOF occurred", "Connection reset",
+                                   "timed out", "Connection aborted", "Broken pipe",
+                                   "10054", "10060"))
+            last = e
+            if not is_net or attempt == 4:
+                raise
+            _t.sleep(1.5 * (attempt + 1))
+    raise last
+
+
+def _r2_get_bytes(s3, **kwargs):
+    """下载整个对象，读取 Body 的过程也纳入瞬时网络错误重试。"""
+    def download():
+        obj = s3.get_object(**kwargs)
+        body = obj["Body"]
+        try:
+            return body.read()
+        finally:
+            body.close()
+    return _r2_call(download)
+
+
+def _r2_local_covers():
+    cdir = os.path.join(DATA_DIR, "covers")
+    if not os.path.isdir(cdir):
+        return cdir, []
+    files = [fn for fn in os.listdir(cdir)
+             if fn.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))]
+    return cdir, files
+
+
+def api_r2_status(d):
+    """只读：本地与远端 R2 的版本/数量概览，供按钮提示用。"""
+    cfg, missing = _r2_config()
+    records = _read_json(RECORDS_PATH) or []
+    _cdir, local_covers = _r2_local_covers()
+    remote = None
+    if not missing:
+        try:
+            s3 = _r2_client(cfg)
+            remote = json.loads(_r2_get_bytes(
+                s3, Bucket=cfg["bucket"], Key=_r2_key(cfg, R2_MANIFEST)
+            ).decode("utf-8"))
+        except Exception:
+            remote = None
+    return {
+        "ok": True,
+        "configured": not missing,
+        "missing": missing,
+        "local": {"count": len(records), "covers": len(local_covers),
+                  "mtime": _mtime(RECORDS_PATH)},
+        "remote": remote,
+    }
+
+
+def api_r2_backup(d):
+    """备份当前清单 + 封面 + 编辑层到 R2；远端旧封面清理掉，只留最新一份。"""
+    cfg, missing = _r2_config()
+    if missing:
+        return {"ok": False, "configured": False,
+                "message": "云端备份未配置：请检查 data/cloud_backup.json，缺少 " + "、".join(missing)}
+
+    records = _read_json(RECORDS_PATH) or []
+    edits = _read_json(USER_EDITS_PATH) or {}
+    if not isinstance(edits, dict):
+        edits = {}
+    cdir, local_covers = _r2_local_covers()
+    local_set = set(local_covers)
+
+    try:
+        s3 = _r2_client(cfg)
+
+        records_bytes = json.dumps(records, ensure_ascii=False,
+                                   separators=(",", ":")).encode("utf-8")
+        _r2_call(s3.put_object, Bucket=cfg["bucket"], Key=_r2_key(cfg, R2_RECORDS),
+                      Body=records_bytes, ContentType="application/json")
+        edits_bytes = json.dumps(edits, ensure_ascii=False,
+                                 indent=1).encode("utf-8")
+        _r2_call(s3.put_object, Bucket=cfg["bucket"], Key=_r2_key(cfg, R2_EDITS),
+                      Body=edits_bytes, ContentType="application/json")
+
+        cover_prefix = _r2_key(cfg, R2_COVER_PREFIX)
+        remote_covers = set()
+        paginator = s3.get_paginator("list_objects_v2")
+        for page in paginator.paginate(Bucket=cfg["bucket"], Prefix=cover_prefix):
+            for obj in page.get("Contents", []):
+                fn = obj["Key"][len(cover_prefix):]
+                if fn:
+                    remote_covers.add(fn)
+
+        uploaded = 0
+        for fn in local_covers:
+            # 读成 bytes 再上传：重试时文件流不会停留在末尾，避免重试传成空文件。
+            with open(os.path.join(cdir, fn), "rb") as f:
+                data = f.read()
+            _r2_call(s3.put_object, Bucket=cfg["bucket"], Key=cover_prefix + fn, Body=data)
+            uploaded += 1
+
+        pruned = 0
+        for fn in remote_covers - local_set:
+            _r2_call(s3.delete_object, Bucket=cfg["bucket"], Key=cover_prefix + fn)
+            pruned += 1
+
+        import hashlib
+        manifest = {
+            "version": "3.0.0",
+            "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "local_ts": time.time(),
+            "count": len(records),
+            "covers": len(local_covers),
+            "edits": len(edits),
+            "records_sha1": hashlib.sha1(records_bytes).hexdigest(),
+        }
+        _r2_call(s3.put_object, Bucket=cfg["bucket"], Key=_r2_key(cfg, R2_MANIFEST),
+                      Body=json.dumps(manifest, ensure_ascii=False,
+                                      indent=1).encode("utf-8"),
+                      ContentType="application/json")
+    except Exception as e:
+        _slog(f"R2 备份失败：{e}")
+        return {"ok": False, "configured": True, "message": f"备份到云端失败：{e}"}
+
+    _slog(f"R2 备份完成：清单 {len(records)}，封面 {uploaded}，"
+          f"清理旧封面 {pruned}，编辑 {len(edits)}")
+    msg = (f"✓ 已备份到云端：清单 {len(records)} 条，封面 {uploaded} 张")
+    if pruned:
+        msg += f"，清理旧封面 {pruned} 张"
+    return {"ok": True, "configured": True, "count": len(records),
+            "covers": uploaded, "pruned": pruned, "edits": len(edits),
+            "exported_at": manifest["exported_at"], "message": msg}
+
+
+def api_r2_restore(d):
+    """从 R2 拉取最近一次备份，按链接合并去重：已有不动，没有的还原。"""
+    cfg, missing = _r2_config()
+    if missing:
+        return {"ok": False, "configured": False,
+                "message": "云端备份未配置：请检查 data/cloud_backup.json，缺少 " + "、".join(missing)}
+    if _sync["running"] or _fetch_lock_busy():
+        return {"ok": False, "message": "同步/抓取任务运行中，请等完成后再恢复"}
+
+    try:
+        s3 = _r2_client(cfg)
+        try:
+            manifest = json.loads(_r2_get_bytes(
+                s3, Bucket=cfg["bucket"], Key=_r2_key(cfg, R2_MANIFEST)
+            ).decode("utf-8"))
+        except Exception:
+            return {"ok": False, "configured": True,
+                    "message": "云端还没有备份（缺少 manifest），请先备份一次"}
+        remote_records = json.loads(_r2_get_bytes(
+            s3, Bucket=cfg["bucket"], Key=_r2_key(cfg, R2_RECORDS)
+        ).decode("utf-8"))
+        if not isinstance(remote_records, list):
+            return {"ok": False, "message": "云端清单格式异常，无法恢复"}
+        try:
+            remote_edits = json.loads(_r2_get_bytes(
+                s3, Bucket=cfg["bucket"], Key=_r2_key(cfg, R2_EDITS)
+            ).decode("utf-8")) or {}
+        except Exception:
+            remote_edits = {}
+        if not isinstance(remote_edits, dict):
+            remote_edits = {}
+    except Exception as e:
+        _slog(f"R2 恢复拉取失败：{e}")
+        return {"ok": False, "configured": True, "message": f"从云端拉取失败：{e}"}
+
+    with _add_lock:
+        records = _read_json(RECORDS_PATH) or []
+        have = {(r.get("u") or "").strip() for r in records}
+        rec_by_url = {(r.get("u") or "").strip(): r for r in records}
+        added = skipped = cov_patched = 0
+        cdir, _ = _r2_local_covers()
+        os.makedirs(cdir, exist_ok=True)
+
+        # 无链接记录无法按 URL 去重，改用完整内容指纹和出现次数合并；
+        # 这样空目录能全部还原，重复恢复也不会反复添加。
+        blank_existing = {}
+        for old in records:
+            if not (old.get("u") or "").strip():
+                key = json.dumps(old, ensure_ascii=False, sort_keys=True,
+                                 separators=(",", ":"))
+                blank_existing[key] = blank_existing.get(key, 0) + 1
+
+        cover_prefix = _r2_key(cfg, R2_COVER_PREFIX)
+        remote_cover_files = set()
+        try:
+            paginator = s3.get_paginator("list_objects_v2")
+            for page in paginator.paginate(Bucket=cfg["bucket"], Prefix=cover_prefix):
+                for o in page.get("Contents", []):
+                    fn = o["Key"][len(cover_prefix):]
+                    if fn:
+                        remote_cover_files.add(fn)
+        except Exception:
+            remote_cover_files = set()
+
+        restored_covers = 0
+        for fn in remote_cover_files:
+            local_path = os.path.join(cdir, fn)
+            if not os.path.exists(local_path):
+                try:
+                    data = _r2_get_bytes(s3, Bucket=cfg["bucket"], Key=cover_prefix + fn)
+                    with open(local_path, "wb") as f:
+                        f.write(data)
+                    restored_covers += 1
+                except Exception:
+                    continue
+
+        for r in remote_records:
+            u = (r.get("u") or "").strip()
+            if not u:
+                key = json.dumps(r, ensure_ascii=False, sort_keys=True,
+                                 separators=(",", ":"))
+                if blank_existing.get(key, 0) > 0:
+                    blank_existing[key] -= 1
+                    skipped += 1
+                    continue
+                records.append(r)
+                added += 1
+                continue
+            if u in have:
+                skipped += 1
+                old = rec_by_url.get(u)
+                if old is not None:
+                    cur = old.get("cov_path") or ""
+                    cur_ok = bool(cur) and os.path.exists(
+                        os.path.join(DATA_DIR, cur.lstrip("/").replace("/", os.sep)))
+                    if not cur_ok and r.get("cov_path"):
+                        fn = os.path.basename(r["cov_path"])
+                        if fn and os.path.exists(os.path.join(cdir, fn)):
+                            old["cov_path"] = r["cov_path"]
+                            cov_patched += 1
+                continue
+            records.append(r)
+            have.add(u)
+            added += 1
+
+        # 合并编辑层：本地已有键不被远端覆盖（保护本机手动修改）
+        local_edits = _read_json(USER_EDITS_PATH) or {}
+        if not isinstance(local_edits, dict):
+            local_edits = {}
+        merged_edits = dict(local_edits)
+        edits_merged = 0
+        for u, e in remote_edits.items():
+            if u and u not in merged_edits:
+                merged_edits[u] = e
+                edits_merged += 1
+
+        # 原子写 records.json / user_edits.json
+        tmp = RECORDS_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(records, f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, RECORDS_PATH)
+        etmp = USER_EDITS_PATH + ".tmp"
+        with open(etmp, "w", encoding="utf-8") as f:
+            json.dump(merged_edits, f, ensure_ascii=False, indent=1)
+        os.replace(etmp, USER_EDITS_PATH)
+
+        # SQLite 全量重建 + meta 统计重算（与导入还原同一套逻辑）
+        try:
+            import fetch
+            fetch.save_to_db(records, time.strftime("%Y-%m-%d %H:%M:%S"))
+        except Exception as e:
+            _slog(f"R2 恢复 DB 重建失败：{e}")
+        try:
+            from collections import Counter
+            meta_p = os.path.join(DATA_DIR, "meta.json")
+            meta = _read_json(meta_p) or {}
+            cnt = Counter(r.get("b") or "未分类" for r in records)
+            meta["total"] = len(records)
+            meta["boards"] = [{"name": n, "count": c} for n, c in cnt.most_common()]
+            tc = Counter()
+            for r in records:
+                parts = [x.strip() for x in (r.get("t") or "").replace("；", ";")
+                         .replace("，", ";").replace("、", ";").split(";") if x.strip()]
+                if not parts:
+                    tc["未分类"] += 1
+                for x in parts:
+                    tc[x] += 1
+            meta["tags"] = dict(tc.most_common(80))
+            meta["fetched_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            mtmp = meta_p + ".tmp"
+            with open(mtmp, "w", encoding="utf-8") as f:
+                json.dump(meta, f, ensure_ascii=False, separators=(",", ":"))
+            os.replace(mtmp, meta_p)
+        except Exception as e:
+            _slog(f"R2 恢复 meta 重算失败：{e}")
+
+    msg = f"✓ 从云端恢复完成：新增 {added} 条"
+    if skipped:
+        msg += f"，跳过已有 {skipped} 条"
+    if restored_covers:
+        msg += f"，还原封面 {restored_covers} 张"
+    if cov_patched:
+        msg += f"，补挂封面 {cov_patched} 条"
+    if edits_merged:
+        msg += f"，合并编辑 {edits_merged} 条"
+    return {"ok": True, "added": added, "skipped": skipped,
+            "covers": restored_covers, "cov_patched": cov_patched,
+            "edits": edits_merged, "total": len(records), "message": msg}
+
+
 def api_check_link(d):
     """网盘链接有效性检测（尽力而为）。
 
@@ -1361,6 +1752,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 "total_keys": len(os.environ),
             })
             return
+        if path == "/api/r2-status":
+            self.send_json(api_r2_status({}))
+            return
         if path == "/api/sync-status":
             st = dict(_sync)
             # 距上次资料归档全量成功的天数（前端提示「该刷归档了」用）
@@ -1421,7 +1815,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         /api/import-xlsx → 导入「下载 Excel」导出的完整清单，还原/合并进盘仓"""
         path = self.path.split("?")[0].rstrip("/")
         if path not in ("/api/classify", "/api/manual-add", "/api/tg",
-                        "/api/edit-record", "/api/import-xlsx", "/api/check-link"):
+                        "/api/edit-record", "/api/import-xlsx", "/api/check-link",
+                        "/api/r2-backup", "/api/r2-restore"):
             self.send_error(404, "not found")
             return
         try:
@@ -1442,6 +1837,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.send_json(api_import_xlsx(body))
         elif path == "/api/check-link":
             self.send_json(api_check_link(body))
+        elif path == "/api/r2-backup":
+            self.send_json(api_r2_backup(body))
+        elif path == "/api/r2-restore":
+            self.send_json(api_r2_restore(body))
         else:
             self.send_json(add_manual_record(body))
 

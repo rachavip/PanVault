@@ -1,0 +1,8 @@
+{
+  "endpoint": "https://s3.us-east-005.backblazeb2.com",
+  "region": "us-east-005",
+  "access_key_id": "填写普通应用密钥的 keyID",
+  "secret_access_key": "填写普通应用密钥的 applicationKey",
+  "bucket": "填写桶名",
+  "prefix": "panvault/win"
+}

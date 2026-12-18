@@ -24,8 +24,19 @@ services:
       - ./data:/app/data
       # WPS 凭证持久化：扫码登录成功后 token 存这里，容器重建不丢
       - ./data/kdocs:/root/.kdocs-cli
-    # 可选：关闭自动定时同步（想靠「导入还原」备份包恢复数据、
-    # 或只想手动点「同步上游」更新时用）。取消下面两行注释即可：
-    # environment:
-    #   - AUTO_SYNC=off
+    environment:
+      # 可选：关闭自动定时同步（想靠「导入还原」备份包恢复数据、
+      # 或只想手动点「同步上游」更新时用）。off/0/false/no/disabled 均可关闭。
+      - AUTO_SYNC=on
+      # ---- 云端备份（可选，Backblaze B2 / S3 兼容）----
+      # 推荐：复制项目根目录 cloud_backup.example.json 为 data/cloud_backup.json，
+      # 在其中填写密钥。./data 已挂载进容器，密钥不进仓库、不打进镜像。
+      # Windows 的 prefix 用 panvault/win，NAS 用 panvault/nas。
+      # 也可用下列同名环境变量临时覆盖文件配置：
+      # - R2_ACCESS_KEY_ID=你的普通应用密钥keyID
+      # - R2_SECRET_ACCESS_KEY=你的普通应用密钥applicationKey
+      # - R2_BUCKET=你的桶名
+      # - R2_PREFIX=panvault/nas
+      # - R2_ENDPOINT=https://s3.us-east-005.backblazeb2.com
+      # - R2_REGION=us-east-005
     restart: unless-stopped

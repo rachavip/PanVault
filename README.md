@@ -63,6 +63,20 @@ docker compose pull && docker compose up -d
 - `data/covers/` — 封面图缓存（约 30MB）
 - 以上全部在宿主机 `./data/` 卷里，容器随便重建，数据不丢
 
+## 云端备份（Backblaze B2，可选）
+
+网页右上角提供「**备份到云端**」「**从云端恢复**」两个手动按钮，把清单、封面和手动编辑记录备份到 Backblaze B2（S3 兼容对象存储）。
+
+- **备份范围**：`records.json`、`covers/`、`user_edits.json` + 一份 `manifest.json`（记录导出时间/条数/封面数）；不备份 `resources.db`（可由清单重建）、Excel、登录凭证、电报会话、云端密钥和日志。
+- **恢复方式**：按网盘链接合并去重——已有的不动，没有的还原；不会删除现有数据。
+- **独立配置文件**：复制项目根目录的 `cloud_backup.example.json` 为 `data/cloud_backup.json`，再填入自己的参数。Windows 与 NAS 使用相同文件位置和格式；NAS 的 `./data` 已挂载进容器，无需改镜像。
+- **安全**：`data/cloud_backup.json` 已被 `.gitignore` 排除，不上传 GitHub、不打进镜像，也不参与云端备份。同名环境变量仍可临时覆盖文件配置。
+- **网络容错**：上传、下载和删除带自动重试，网络瞬时中断后可重新点击备份；只有写入 `manifest.json` 才代表一次完整备份。
+
+Windows 的 `prefix` 用 `panvault/win`，NAS 用 `panvault/nas`，两端互不覆盖。B2 桶建议设为私有，并将文件生命周期设为只保留最后版本，避免旧版本继续占用空间。
+
+未配置时按钮照常显示，点击会提示缺少配置，不影响其他功能。
+
 ## 凭证过期
 
 Token 有效期约 7~30 天。失效后同步会报错并出现「扫码登录」横幅，**再点一次授权链接确认即可**，token 会自动更新，无需改任何配置文件。
