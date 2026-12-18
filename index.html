@@ -890,9 +890,13 @@ const SYNC_LABEL = {
 let syncTimer = null;
 let quotaBlocked = false;   /* 今天已确认金山接口配额用尽：首次点击只提示，再点强制同步 */
 
-function setSyncBusy(busy){
+function setSyncBusy(busy, src){
+  /* busy 时只有真正在同步的那个源按钮显示「同步中…」，
+     其余按钮只置灰、保留原名——避免误以为所有源都在同步。
+     src=all → 四个都算；src=recent（自动轻量）→ 都不标，只置灰 */
   Object.entries(SYNC_BTNS).forEach(([k, b]) => {
-    b.textContent = busy ? '同步中…' : SYNC_LABEL[k];
+    const showRunning = !!busy && !!src && (src === 'all' || src === k);
+    b.textContent = showRunning ? '同步中…' : SYNC_LABEL[k];
     b.disabled = !!busy;
     b.style.opacity = busy ? .65 : 1;
     b.style.cursor = busy ? 'progress' : 'pointer';
@@ -929,6 +933,14 @@ function fmtClock(ts){
 }
 const SYNC_TIP = '自动同步策略：每天只拉「最近更新」（唯一活跃源，最省配额），' +
   '每 7 天自动刷一次资料归档；飞书1/金山2 已停更不再自动拉';
+/* 各同步源的中文名（胶囊与按钮提示用） */
+const SYNC_SRC_NAME = {
+  all:       '全量同步',
+  recent:    '轻量同步（仅最近更新）',
+  kingshan1: '金山1 同步',
+  kingshan2: '金山2 同步',
+  feishu1:   '飞书1 同步',
+};
 function setSyncStat(s){
   const el = $('syncStat');
   if (!el) return;
@@ -939,8 +951,12 @@ function setSyncStat(s){
     el.style.display = '';
     el.className = 'sync-stat run';
     const usec = s.started ? fmtElapsed(Date.now() / 1000 - s.started) : '';
-    el.textContent = '⏳ 同步中' + (usec ? ' ' + usec : '');
-    el.title = (s.message || '上游同步进行中，完成后列表自动刷新');
+    const sname = s.phase === 'login' ? '等待授权'
+      : (SYNC_SRC_NAME[s.src] || '同步');
+    el.textContent = '⏳ ' + sname + (usec ? ' ' + usec : '');
+    el.title = (s.message || '上游同步进行中，完成后列表自动刷新') +
+      (s.src === 'recent' ? '。这是每天的轻量同步，只拉「最近更新」1~2 个请求，其余时间在下载封面图' : '') +
+      '。' + SYNC_TIP;
   } else if (s && s.phase === 'ok' && s.ended){
     el.style.display = '';
     el.className = 'sync-stat ok';
@@ -979,7 +995,7 @@ async function pollSync(){
       return;
     }
     if (s.running){
-      setSyncBusy(true);
+      setSyncBusy(true, s.src);
       showSyncToast(esc(s.message || '正在从上游抓取数据…'), 'info');
       return;
     }
@@ -1028,7 +1044,7 @@ Object.entries(SYNC_BTNS).forEach(([src, b]) => {
     /* 今天已确认配额用尽：第一次点击给出提示，再点一次才真正强制同步 */
     const force = quotaBlocked ? '&force=1' : '';
     quotaBlocked = false;
-    setSyncBusy(true);
+    setSyncBusy(true, src);
     showSyncToast('已开始同步：' + SYNC_LABEL[src] + '…', 'info');
     try{
       const r = await fetch('/api/sync?src=' + src + force + '&t=' + Date.now());
