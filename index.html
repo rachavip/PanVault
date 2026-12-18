@@ -3,7 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>盘仓 · 本地查询系统</title>
+<title>盘仓 · 本地网盘链接管理系统</title>
+<link rel="icon" type="image/png" sizes="64x64" href="favicon.png?v=4">
+<link rel="apple-touch-icon" href="logo.png">
 <style>
 :root{
   --bg:#f5f6fa; --card:#fff; --line:#e3e6ef; --txt:#111827; --sub:#4b5563;
@@ -563,21 +565,39 @@ function cmpVer(a, b){
 }
 async function checkVersion(){
   const tag = $('verTag');
+  let lv = '';
+  // 本地版本号先独立显示，不能被 GitHub 网络状态拖住。
   try{
-    const [rLocal, rGh] = await Promise.all([
-      fetch('version.json?t=' + Date.now()).then(r => r.ok ? r.json() : null).catch(() => null),
-      fetch(GH_API, { headers: { 'Accept': 'application/vnd.github+json' } }).then(r => r.ok ? r.json() : null).catch(() => null)
-    ]);
-    const lv = rLocal && rLocal.version ? rLocal.version : '0.0.0';
+    const r = await fetch('version.json?t=' + Date.now(), {cache:'no-store'});
+    const info = r.ok ? await r.json() : null;
+    if (!info || !info.version) throw new Error('local version missing');
+    lv = info.version;
     tag.textContent = 'v' + lv;
-    tag.title = '当前版本 v' + lv + ' · GitHub: ' + (rGh && rGh.tag_name ? rGh.tag_name : '无法连接');
+    tag.title = '当前版本 v' + lv + ' · GitHub 更新检查中';
+  }catch(e){
+    tag.textContent = 'v—';
+    tag.title = '本地版本信息读取失败';
+    return;
+  }
+
+  // GitHub 只负责检查新版，5 秒超时，失败时保留已经显示的本地版本。
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 5000);
+  try{
+    const r = await fetch(GH_API, {
+      headers:{'Accept':'application/vnd.github+json'}, signal:ctrl.signal
+    });
+    const rGh = r.ok ? await r.json() : null;
+    tag.title = '当前版本 v' + lv + ' · GitHub: '
+      + (rGh && rGh.tag_name ? rGh.tag_name : '无法连接');
     if (rGh && rGh.tag_name && cmpVer(rGh.tag_name, lv) > 0){
       tag.classList.add('has-update');
       tag.title = '⚠ GitHub 已有新版 ' + rGh.tag_name + '（当前 v' + lv + '）· docker compose pull && docker compose up -d 升级';
     }
   }catch(e){
-    tag.textContent = 'v—';
-    tag.title = '版本信息读取失败';
+    tag.title = '当前版本 v' + lv + ' · GitHub: 无法连接';
+  }finally{
+    clearTimeout(timer);
   }
 }
 

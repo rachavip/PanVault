@@ -35,7 +35,7 @@ WORKDIR /app
 # 仅拷贝构建阶段产出的运行必需内容
 COPY --from=builder /opt/pylibs /usr/local/lib/python3.12/site-packages
 COPY --from=builder /opt/kdocs/kdocs-cli /usr/local/bin/kdocs-cli
-COPY fetch.py serve.py index.html logo.png version.json /app/
+COPY fetch.py serve.py index.html logo.png favicon.png version.json /app/
 COPY smart_classify.py tg_fetch.py /app/
 COPY entrypoint.sh /app/entrypoint.sh
 
