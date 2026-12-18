@@ -1,4 +1,5 @@
 # PanVault · 资源仓库查询系统
+<p align="center"><img src="logo.png" alt="PanVault 盘仓 logo" width="420"></p>
 
 金山文档「资源仓库」的本地查询系统：自动同步上游数据（资源归档 + 最近更新），按板块/平台/标签检索资源链接，支持封面图、Excel 导出。
 
