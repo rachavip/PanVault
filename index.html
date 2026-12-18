@@ -713,6 +713,8 @@ async function refreshR2Hint(){
   const r = st.remote;
   if (r && r.exported_at){
     btn.title = '最近一次云端备份：' + r.exported_at + '（清单 ' + (r.count || 0) + ' 条，封面 ' + (r.covers || 0) + ' 张）';
+  }else if (st.remote_error){
+    btn.title = '云端状态暂时获取失败，请稍后重试；已有云端备份不受影响';
   }else{
     btn.title = '云端备份已配置，但还没有备份；点此备份到云端';
   }

@@ -936,21 +936,32 @@ def _r2_config():
     return cfg, missing
 
 
-def _r2_client(cfg):
+def _r2_client(cfg, quick=False):
     import boto3
     from botocore.config import Config as BotoConfig
+    # 状态概览只做一次短超时查询，避免云端网络抖动拖住网页；
+    # 真正的备份/恢复仍使用下面的完整重试策略。
+    if quick:
+        timeout_cfg = BotoConfig(
+            retries={"max_attempts": 0, "mode": "standard"},
+            connect_timeout=3,
+            read_timeout=5,
+            max_pool_connections=4,
+        )
+    else:
+        timeout_cfg = BotoConfig(
+            retries={"max_attempts": 8, "mode": "adaptive"},
+            connect_timeout=15,
+            read_timeout=60,
+            max_pool_connections=4,
+        )
     return boto3.client(
         "s3",
         endpoint_url=cfg["endpoint"],
         aws_access_key_id=cfg["access_key"],
         aws_secret_access_key=cfg["secret_key"],
         region_name=cfg["region"],
-        config=BotoConfig(
-            retries={"max_attempts": 8, "mode": "adaptive"},
-            connect_timeout=15,
-            read_timeout=60,
-            max_pool_connections=4,
-        ),
+        config=timeout_cfg,
     )
 
 
@@ -1015,14 +1026,19 @@ def api_r2_status(d):
     records = _read_json(RECORDS_PATH) or []
     _cdir, local_covers = _r2_local_covers()
     remote = None
+    remote_error = False
     if not missing:
+        obj = None
         try:
-            s3 = _r2_client(cfg)
-            remote = json.loads(_r2_get_bytes(
-                s3, Bucket=cfg["bucket"], Key=_r2_key(cfg, R2_MANIFEST)
-            ).decode("utf-8"))
+            s3 = _r2_client(cfg, quick=True)
+            obj = s3.get_object(Bucket=cfg["bucket"], Key=_r2_key(cfg, R2_MANIFEST))
+            remote = json.loads(obj["Body"].read().decode("utf-8"))
         except Exception:
-            remote = None
+            # 网络失败与“从未备份”必须区分，前端不能因此误报没有云端备份。
+            remote_error = True
+        finally:
+            if obj is not None:
+                obj["Body"].close()
     return {
         "ok": True,
         "configured": not missing,
@@ -1030,6 +1046,7 @@ def api_r2_status(d):
         "local": {"count": len(records), "covers": len(local_covers),
                   "mtime": _mtime(RECORDS_PATH)},
         "remote": remote,
+        "remote_error": remote_error,
         # 仅用于页面展示备份去向，不包含任何密钥。
         "destination": {"endpoint": cfg["endpoint"], "bucket": cfg["bucket"],
                         "prefix": cfg["prefix"]},
@@ -1740,6 +1757,23 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Pragma", "no-cache")
         super().end_headers()
 
+    # SimpleHTTPRequestHandler 默认会公开整个 BASE_DIR，并生成目录列表。
+    # 这里只允许页面明确需要的文件，配置、凭证、源码、日志和其他目录一律 404。
+    PUBLIC_STATIC_FILES = frozenset({
+        "",                      # / → index.html
+        "/index.html",
+        "/logo.png",
+        "/favicon.png",
+        "/version.json",
+        "/data/records.json",
+        "/data/meta.json",
+        "/data/status.json",
+    })
+
+    @classmethod
+    def public_static_allowed(cls, path):
+        return path in cls.PUBLIC_STATIC_FILES
+
     def do_GET(self):
         path = self.path.split("?")[0].rstrip("/")
         # /covers/<file> → 封面图（SQLite 里只存路径，图片本体在 data/covers/）
@@ -1757,15 +1791,6 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
         # /api/sync   → 触发一次上游同步（POST 更合适，但 GET 也支持便于测试）
         # /api/sync-status → 查询同步进度
-        if path == "/api/env":
-            keys = [k for k in os.environ if "proxy" in k.lower()]
-            self.send_json({
-                "sys_executable": sys.executable,
-                "cwd": os.getcwd(),
-                "proxy": {k: os.environ.get(k) for k in keys},
-                "total_keys": len(os.environ),
-            })
-            return
         if path == "/api/r2-status":
             self.send_json(api_r2_status({}))
             return
@@ -1775,10 +1800,6 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             ts = _read_ts(AUTO_FULL_PATH)
             st["full_days"] = round((time.time() - ts) / 86400, 1) if ts else None
             self.send_json(st)
-            return
-        if path == "/api/probe":
-            # 诊断：本进程能否正常调用 kdocs-cli（排查环境故障用）
-            self.send_json(probe_cli())
             return
         if path == "/api/login":
             # 界面横幅上的「扫码登录」：本进程内直接拉起登录，成功后自动同步
@@ -1810,15 +1831,24 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 "message": "已开始同步" if started == "ok" else "同步正在进行中，请稍候",
             })
             return
+        if not self.public_static_allowed(path):
+            self.send_error(404, "not found")
+            return
         super().do_GET()
 
     def do_HEAD(self):
-        if self.path.split("?")[0].rstrip("/") in ("/download", "/download.xlsx"):
+        path = self.path.split("?")[0].rstrip("/")
+        if path in ("/download", "/download.xlsx"):
             self.send_xlsx(body=False)
             return
-        if self.path.split("?")[0].rstrip("/") in ("/download-backup",
-                                                   "/download-backup.zip"):
+        if path in ("/download-backup", "/download-backup.zip"):
             self.send_backup(body=False)
+            return
+        if path.startswith("/covers/"):
+            self.send_cover(path[len("/covers/"):], body=False)
+            return
+        if not self.public_static_allowed(path):
+            self.send_error(404, "not found")
             return
         super().do_HEAD()
 
@@ -1858,7 +1888,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         else:
             self.send_json(add_manual_record(body))
 
-    def send_cover(self, name):
+    def send_cover(self, name, body=True):
         """返回 data/covers/ 下的封面图。文件名做白名单校验，防路径穿越。"""
         # 只允许字母数字和 . _ - ，杜绝 ../ 之类的路径穿越
         if not name or not all(c.isalnum() or c in "._-" for c in name):
@@ -1875,7 +1905,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "public, max-age=86400")
         self.end_headers()
-        self.wfile.write(data)
+        if body:
+            self.wfile.write(data)
 
     def send_json(self, obj):
         try:
