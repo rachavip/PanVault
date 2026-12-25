@@ -15,8 +15,12 @@
 
 import http.server
 import asyncio
+import hashlib
+import hmac
 import json
 import os
+import secrets
+import uuid
 import re
 import shutil
 import socket
@@ -26,7 +30,9 @@ import sys
 import threading
 import time
 import urllib.request
+from urllib.error import HTTPError, URLError
 import webbrowser
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, parse_qs
 
 # ---- 抓取子进程：必须用 python.exe + CREATE_NO_WINDOW + 隔离 stdio ----
@@ -44,19 +50,35 @@ DATA_DIR = os.path.join(BASE_DIR, "data")
 FETCH_PY = os.path.join(BASE_DIR, "fetch.py")
 RECORDS_PATH = os.path.join(DATA_DIR, "records.json")
 STATUS_PATH = os.path.join(DATA_DIR, "status.json")
-KDOCS_CLI_PATH = shutil.which("kdocs-cli") or (
-    r"C:\Users\Administrator\.local\bin\kdocs-cli.exe" if os.name == "nt"
-    else os.path.expanduser("~/.local/bin/kdocs-cli")
-)
-DEFAULT_PORT = 8765
+# 默认端口 8766（启动盘仓.bat 与 python serve.py 直跑）；可用环境变量 PORT
+# 或 --port 参数覆盖。Docker 镜像内置 ENV PORT=8765，保持 8765:8765 端口映射不变。
+DEFAULT_PORT = int(os.environ.get("PORT", "8766") or "8766")
 PORT_RANGE = 20          # 8765 被占用时依次尝试后续端口
+
+
+def _edition():
+    """运行环境标识（docker / windows）：
+    优先 APP_EDITION 环境变量；其次按端口推断（8765=Docker 版，其余=Windows 版）。
+    前端据此把标签页标题渲染为「（Docker版）」或「（Windows版）」。"""
+    env = (os.environ.get("APP_EDITION") or "").strip().lower()
+    if env in ("docker", "windows"):
+        return env
+    try:
+        port = int(os.environ.get("PORT") or DEFAULT_PORT)
+    except Exception:
+        port = DEFAULT_PORT
+    return "docker" if port == 8765 else "windows"
+
+
+def _edition_label():
+    return "Docker版" if _edition() == "docker" else "Windows版"
 
 # ---- 上游同步状态（一次只允许一个同步任务） ----
 _sync = {
     "running": False,
-    "phase": "idle",        # idle | running | login | ok | auth_required | error
+    "phase": "idle",        # idle | running | ok | no_source | error
     "message": "",
-    "login_url": None,      # 扫码登录授权链接（容器/远程场景：网页里点开确认）
+    "login_url": None,      # 预留字段
     "started": None,
     "ended": None,
     "after_mtime": None,
@@ -93,33 +115,14 @@ def _slog(msg):
 
 
 def _sync_worker(src="all"):
-    """在本进程内直接跑一次抓取。src: all / kingshan1 / feishu1。
-
-    历史坑：早先的版本把同步请求写成 data/sync.request 交给常驻调度器执行。
-    但调度器是「nohup 启动的长生命周期进程」，那种进程树里 kdocs-cli（Go 程序）
-    会稳定返回 rc=5 零输出；而本服务进程（由资源管理器/控制台正常启动）里调用
-    完全正常（已用 5 种 creationflags 逐一实测通过）。因此改为自己执行，
-    少一层转发，失败点也少一个。
-    """
+    """在本进程内直接跑一次上游源同步。src: all / kingshan1 / kingshan2 / feishu1 / recent。"""
     with _sync_lock:
-        _sync.update(running=True, phase="running", message="正在从上游抓取…",
-                     started=time.time(), ended=None,
-                     after_mtime=None, src=src)
+        _sync.update(running=True, phase="running", message="正在从自定义上游源同步…",
+                     started=time.time(), ended=None, after_mtime=None, src=src)
 
-    _slog(f"开始同进程抓取（源：{src}）")
+    _slog(f"开始同步自定义上游源（源：{src}）")
     rc = 1
     err = ""
-
-    # ---- 凭证快查（属于金山1/金山2）：容器里明确无凭证时，不进抓取流程
-    #      （会逐表磨超时），直接转网页扫码授权 ----
-    if src in ("all", "kingshan1", "kingshan2", "recent") and quick_auth_probe() == "none":
-        _slog("凭证探测：无可用凭证，跳过抓取，直接转网页扫码授权")
-        with _sync_lock:
-            _sync.update(running=False, phase="auth_required", ended=time.time(),
-                         message="尚未授权：正在获取 WPS 扫码链接…")
-        threading.Thread(target=login_worker, daemon=True).start()
-        return
-
     try:
         import contextlib
         import importlib.util
@@ -128,11 +131,6 @@ def _sync_worker(src="all"):
         spec = importlib.util.spec_from_file_location("_fetch_mod", FETCH_PY)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        # QUIET=True：凭证确认失效时走 fetch 的静默分支——只写 auth_required
-        #   状态就返回，**不**在 fetch 内部阻塞弹登录（容器里链接出不来）
-        # NO_LOGIN=False：保留凭证检查（True 会完全跳过检查硬抓，容器没凭证
-        #   时逐表磨 180s 超时——就是「一直正在抓取」的根因，已实测）
-        # 无凭证/失效的统一出口：下方 auth_required 分支自动转网页扫码
         mod.QUIET = True
         mod.NO_LOGIN = False
 
@@ -142,7 +140,7 @@ def _sync_worker(src="all"):
     except Exception as e:
         import traceback
         err = f"{type(e).__name__}: {e}"
-        _slog(f"抓取异常 {err}\n{traceback.format_exc()[-800:]}")
+        _slog(f"同步异常 {err}\n{traceback.format_exc()[-800:]}")
         rc = 1
 
     status = _read_json(STATUS_PATH) or {}
@@ -155,7 +153,6 @@ def _sync_worker(src="all"):
         _sync["after_mtime"] = _mtime(RECORDS_PATH)
         if rc == 0 and kind == "ok":
             _sync["phase"] = "ok"
-            # 多源：逐源播报（哪个源新抓了多少、哪个源失败沿用了旧数据）
             sources = meta.get("sources") or {}
             if sources:
                 parts = []
@@ -169,190 +166,128 @@ def _sync_worker(src="all"):
                 _sync["message"] = (
                     f"同步完成：合并 {meta.get('total', '?')} 条"
                     f"（{'；'.join(parts)}），耗时 {meta.get('elapsed_sec', '?')}s")
-                # 上游停更提示（数据照常抓，界面明确告知）
-                notes = [f"{name} {s['note']}" for name, s in sources.items()
-                         if s.get("note")]
-                if notes:
-                    _sync["message"] += "｜提示：" + "；".join(notes)
             else:
-                tot = meta.get("total", "?")
-                ar = meta.get("archive_total")
-                rc_n = meta.get("recent_total")
-                if ar is not None and rc_n is not None:
-                    _sync["message"] = (
-                        f"同步完成：{tot} 条（归档 {ar} + 最新 {rc_n}）"
-                        f"，耗时 {meta.get('elapsed_sec', '?')}s")
-                else:
-                    _sync["message"] = f"同步完成：{tot} 条，耗时 {meta.get('elapsed_sec', '?')}s"
-        elif kind == "auth_required":
-            _sync["phase"] = "auth_required"
-            _sync["message"] = "尚未授权或凭证已过期：正在获取 WPS 扫码链接…"
-            _slog("凭证缺失/失效，自动转入网页扫码登录")
-            # 网页化设计：点「同步上游」→ 没凭证 → 界面直接出扫码授权链接
-            threading.Thread(target=login_worker, daemon=True).start()
+                _sync["message"] = f"同步完成：{meta.get('total', '?')} 条，耗时 {meta.get('elapsed_sec', '?')}s"
+        elif kind == "no_source":
+            _sync["phase"] = "no_source"
+            _sync["message"] = (status.get("message")
+                                or "未配置上游源：请在后台设置页（顶部菜单或 /settings.html）添加自己的源")
         else:
             _sync["phase"] = "error"
-            _sync["message"] = (status.get("message")
-                                or err or f"抓取失败（rc={rc}），已保留上次数据")
+            _sync["message"] = status.get("message") or err or f"同步失败（rc={rc}），已保留上次数据"
     _slog(f"完成 phase={_sync['phase']} msg={_sync['message']}")
 
 
-def quick_auth_probe():
-    """凭证快查：ok=明确有效 / none=明确无凭证 / unknown=无法判定。
-
-    背景（NAS 实测）：容器里没有任何凭证时，fetch.py 的 check_auth 无法把
-    auth status 的返回明确归类（算「无法判定」→ 放行抓取），于是每张表的
-    CLI 调用都磨到 180s 超时，界面永远卡「正在抓取」。这里在进抓取流程前
-    先快速分类，明确无凭证就直接转网页扫码，不进抓取。
-    """
-    try:
-        p = subprocess.run(
-            [KDOCS_CLI_PATH, "auth", "status", "--verify"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=45, stdin=subprocess.DEVNULL,
-            creationflags=CREATE_NO_WINDOW)
-    except Exception:
-        return "unknown"
-    raw = (p.stdout or "") + (p.stderr or "")
-    try:
-        st = json.loads(raw)
-        if isinstance(st, dict):
-            # 字段兼容：Windows 返回 token_valid；Linux 容器实测返回
-            # {"authenticated": false, "token": ""}（rc=0，2026-12-16 实锤）
-            if "token_valid" in st:
-                tv = st.get("token_valid")
-            else:
-                tv = st.get("authenticated")
-            if tv is True:
-                return "ok"
-            if tv is False:
-                return "none"
-    except Exception:
-        pass
-    # Linux 容器：失败且零输出 ≈ 没登录（Windows 上同样现象另有含义——
-    # nohup 启动进程的 stdio 异常，不能当无凭证，按 unknown 保守处理）
-    if os.name == "posix" and p.returncode != 0 and not raw.strip():
-        return "none"
-    return "unknown"
-
-
-def probe_cli():
-    """诊断：在本进程内调用 kdocs-cli，返回是否有输出。
-
-    用途：界面「同步上游」失败时，用它判断是「连不上上游」还是「进程环境坏了」。
-    正常应全部 rc=0 且 out_len>0；若全部 rc=5 且 out_len=0，说明服务是以
-    脱离会话的方式（如 nohup / 后台服务）启动的 —— 关掉用「打开查询界面.bat」重启。
-    """
-    import subprocess as sp
-    out = {"python": sys.executable, "ppid": os.getppid()}
-    for tag, flag in (("new_console", 0x00000010), ("no_window", 0x08000000)):
-        try:
-            p = sp.run([KDOCS_CLI_PATH, "auth", "status", "--verify"],
-                       capture_output=True, text=True, encoding="utf-8",
-                       errors="replace", timeout=60,
-                       stdin=sp.DEVNULL, creationflags=flag)
-            out[tag] = {"rc": p.returncode, "out_len": len(p.stdout or "")}
-        except Exception as e:
-            out[tag] = {"exc": repr(e)[:120]}
-    return out
-
-
-_LOGIN_URL_RE = re.compile(r"https?://[^\s'\"<>]+")
-
-
-def do_login():
-    """触发 WPS 扫码登录，并抓取 CLI 打印的授权链接。
-
-    本机（Windows）：CLI 自己会弹浏览器，和以前一样。
-    容器（NAS）：没有浏览器，CLI 会把授权链接打到 stdout——这里实时读出来
-    放进 _sync['login_url']，网页横幅渲染成可点链接，用户在任意设备的
-    浏览器里打开确认即可（云端回调，CLI 轮询拿到 token 后自动保存）。
-    """
-    _slog("开始扫码登录")
-    try:
-        p = subprocess.Popen(
-            [KDOCS_CLI_PATH, "auth", "login", "--oauth-timeout", "600000"],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-            errors="replace", creationflags=CREATE_NO_WINDOW)
-    except Exception as e:
-        _slog(f"登录启动异常 {e!r}")
-        return False
-
-    def _pump():
-        """实时读子进程输出：提取授权链接；读完管道防止子进程阻塞。"""
-        for line in p.stdout:
-            if not _sync.get("login_url"):
-                m = _LOGIN_URL_RE.search(line)
-                if m and "wps.cn" in m.group(0):
-                    url = m.group(0)
-                    with _sync_lock:
-                        _sync["login_url"] = url
-                        _sync["message"] = "点击链接打开 WPS 授权页，确认登录（电脑/手机都行）…"
-                    _slog(f"已捕获授权链接")
-
-    t = threading.Thread(target=_pump, daemon=True)
-    t.start()
-    try:
-        rc = p.wait(timeout=660)          # 10 分钟扫码 + 缓冲
-    except subprocess.TimeoutExpired:
-        p.kill()
-        rc = None
-        _slog("登录等待超时(660s)")
-    t.join(timeout=3)
-    _slog(f"登录结束 rc={rc} 捕获链接={bool(_sync.get('login_url'))}")
-    return rc == 0
-
-
-def login_worker():
-    """后台线程：扫码登录 → 成功后立刻同步一次。"""
-    with _sync_lock:
-        _sync.update(running=True, phase="login",
-                     message="正在获取 WPS 授权链接…",
-                     login_url=None, started=time.time(), ended=None)
-    ok = do_login()
-    if not ok:
-        with _sync_lock:
-            _sync.update(running=False, phase="auth_required", ended=time.time(),
-                         message="扫码未完成或超时。请再点一次「同步上游」获取新的授权链接。")
-        _slog("扫码登录失败")
-        return
-    _slog("扫码登录成功，继续同步")
-    with _sync_lock:
-        _sync["running"] = False        # 先释放，交给 start_sync 正常占位
-    start_sync()
-
-
-def start_login():
-    with _sync_lock:
-        if _sync.get("running"):
-            return False
-        _sync["running"] = True         # 先占位，避免用户连点两次
-        _sync["phase"] = "login"
-    threading.Thread(target=login_worker, daemon=True).start()
-    return True
-
-
 def start_sync(src="all", force=False):
-    """触发一次上游同步；已有任务在跑返回 "busy"。
-
-    今天已确认金山接口配额用尽且未 force 时返回 "quota"（界面会提示，
-    再点一次同步按钮即强制执行）。src: all/kingshan1/kingshan2/feishu1/recent
+    """触发一次自定义上游源同步；已有任务在跑返回 "busy"。
+    src: all / kingshan1 / kingshan2 / feishu1 / recent。
     """
-    if not force and src in ("all", "kingshan1", "kingshan2", "recent"):
-        try:
-            import fetch
-            if fetch._quota_dead_today():
-                return "quota"
-        except Exception:
-            pass
     with _sync_lock:
         if _sync["running"]:
             return "busy"
-        _sync["phase"] = "running"     # 占位，防并发
+        _sync["phase"] = "running"
         _sync["running"] = True
     threading.Thread(target=_sync_worker, args=(src,), daemon=True).start()
     return "ok"
+
+
+# ================= 自定义上游源管理（/api/sources） =================
+# 默认空列表 []；用户的私有源地址保存在 data/sources.json，不入库、不进镜像。
+SOURCES_PATH = os.path.join(DATA_DIR, "sources.json")
+SOURCE_FORMATS = ("json_list", "link_extract", "rss", "kdocs_doc")
+# 内置源的结构化解析字段：保存时若表单未携带，一律以已存配置为准（防止误清）
+_PRIVATE_SOURCE_KEYS = ("type", "sheets", "links", "board_map", "recent",
+                        "recent_category_map", "recent_fallback_board",
+                        "archive_link_id",
+                        "base_token", "table_id", "board_fallback",
+                        "page_size", "max_pages")
+
+
+def load_sources():
+    """读取自定义上游源列表；未配置或格式异常时返回空数组 []。"""
+    try:
+        with open(SOURCES_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, list):
+            return [x for x in data if isinstance(x, dict)]
+    except Exception:
+        pass
+    return []
+
+
+def save_sources(items):
+    os.makedirs(DATA_DIR, exist_ok=True)
+    tmp = SOURCES_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(items, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, SOURCES_PATH)
+
+
+def _sanitize_source(raw):
+    url = str(raw.get("url") or "").strip()
+    if url and not (url.startswith("http://") or url.startswith("https://")):
+        raise ValueError("抓取网址必须以 http:// 或 https:// 开头")
+    fmt = str(raw.get("format") or "json_list").strip()
+    if fmt not in SOURCE_FORMATS:
+        fmt = "json_list"
+    sid = str(raw.get("id") or "").strip() or ("src-" + uuid.uuid4().hex[:8])
+    base = {
+        "id": sid,
+        "name": str(raw.get("name") or "自定义上游源").strip()[:60] or "自定义上游源",
+        "url": url,
+        "format": fmt,
+        "enabled": bool(raw.get("enabled", True)),
+    }
+    # 私有内置源（kingshan1/kingshan2/feishu1）携带的结构化解析参数原样保留
+    for k in _PRIVATE_SOURCE_KEYS:
+        if raw.get(k) is not None:
+            base[k] = raw[k]
+    return base
+
+
+def api_sources(body=None):
+    """GET → 返回列表；POST action=save/delete/list → 持久化到 data/sources.json。"""
+    items = load_sources()
+    if body is None:
+        return {"ok": True, "sources": items}
+    action = body.get("action") or "list"
+    if action == "save":
+        raw = body.get("source")
+        if isinstance(raw, dict):
+            try:
+                clean = _sanitize_source(raw)
+            except ValueError as e:
+                return {"ok": False, "message": str(e)}
+            hit = False
+            for i, x in enumerate(items):
+                if x.get("id") == clean["id"]:
+                    # 表单只含 名称/网址/格式：已存源的结构化字段必须回填，
+                    # 否则编辑内置源保存一次就会清掉分表/映射等抓取配置
+                    for k in _PRIVATE_SOURCE_KEYS:
+                        if k not in clean and x.get(k) is not None:
+                            clean[k] = x[k]
+                    items[i] = clean
+                    hit = True
+                    break
+            if not hit:
+                items.append(clean)
+        elif isinstance(body.get("sources"), list):
+            try:
+                items = [_sanitize_source(x) for x in body["sources"]]
+            except ValueError as e:
+                return {"ok": False, "message": str(e)}
+        else:
+            return {"ok": False, "message": "缺少源配置"}
+    elif action == "delete":
+        sid = str(body.get("id") or "")
+        items = [x for x in items if x.get("id") != sid]
+    elif action != "list":
+        return {"ok": False, "message": "未知操作"}
+    try:
+        save_sources(items)
+    except Exception as e:
+        return {"ok": False, "message": f"保存失败：{e}"}
+    return {"ok": True, "sources": items}
 
 
 # ================= 手动添加资源（界面一键粘贴入库） =================
@@ -495,6 +430,8 @@ def add_manual_record(d):
             if (r.get("u") or "").strip() == u:
                 return {"ok": False,
                         "message": f"该链接已存在（「{(r.get('n') or '')[:40]}」），不重复添加"}
+        if u in _deleted_urls():
+            return {"ok": False, "message": "该链接已被永久删除（在屏蔽列表中），不能重新添加"}
         records.append(rec)
 
         # 原子写 records.json
@@ -673,6 +610,84 @@ def api_edit_record(d):
     return {"ok": True, "record": rec, "message": f"已保存修改（同步不覆盖）"}
 
 
+def api_delete_record(d):
+    """永久删除一条资源并加入屏蔽列表，防止上游同步 / 电报采集 / 导入还原时复活。
+
+    删除同时落盘三处：records.json、SQLite、user_edits.json（{"deleted": true}）。
+    fetch.py 每次同步套用覆盖层时会按 deleted 标记剔除记录；其它写入路径
+    （手动添加 / Excel 导入 / 云端恢复）在合并前也会过滤屏蔽列表。
+    """
+    u = (d.get("u") or "").strip()
+    if not u:
+        return {"ok": False, "message": "缺少链接"}
+    import sqlite3
+    import fetch as _fetch
+
+    with _add_lock:
+        if _sync["running"]:
+            return {"ok": False, "message": "上游同步进行中，请等同步完成后再删除"}
+        records = _read_json(RECORDS_PATH) or []
+        kept = [r for r in records if (r.get("u") or "").strip() != u]
+        removed = len(records) - len(kept)
+        if not removed:
+            return {"ok": False, "message": "没有找到该资源（可能已被删除）"}
+
+        # 原子写 records.json
+        tmp = RECORDS_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(kept, f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, RECORDS_PATH)
+
+        # SQLite 删除该行
+        try:
+            conn = sqlite3.connect(_fetch.DB_PATH)
+            conn.execute("DELETE FROM resources WHERE url=?", (u,))
+            conn.commit()
+            conn.close()
+        except Exception as e:
+            _slog(f"delete-record 数据库删除失败：{e}")
+
+        # 永久屏蔽列表写入 user_edits.json 覆盖层
+        try:
+            edits = _read_json(USER_EDITS_PATH) or {}
+            if not isinstance(edits, dict):
+                edits = {}
+            edits[u] = {"deleted": True, "at": time.strftime("%Y-%m-%d %H:%M:%S")}
+            etmp = USER_EDITS_PATH + ".tmp"
+            with open(etmp, "w", encoding="utf-8") as f:
+                json.dump(edits, f, ensure_ascii=False, indent=1)
+            os.replace(etmp, USER_EDITS_PATH)
+        except Exception as e:
+            _slog(f"delete-record 屏蔽列表写入失败：{e}")
+
+        # meta 统计重算
+        try:
+            from collections import Counter
+            meta_p = os.path.join(DATA_DIR, "meta.json")
+            meta = _read_json(meta_p) or {}
+            cnt = Counter(r.get("b") or "未分类" for r in kept)
+            meta["total"] = len(kept)
+            meta["boards"] = [{"name": n, "count": c} for n, c in cnt.most_common()]
+            tc = Counter()
+            for r in kept:
+                parts = [x.strip() for x in (r.get("t") or "").replace("；", ";")
+                         .replace("，", ";").replace("、", ";").split(";") if x.strip()]
+                if not parts:
+                    tc["未分类"] += 1
+                for x in parts:
+                    tc[x] += 1
+            meta["tags"] = dict(tc.most_common(80))
+            mtmp = meta_p + ".tmp"
+            with open(mtmp, "w", encoding="utf-8") as f:
+                json.dump(meta, f, ensure_ascii=False, separators=(",", ":"))
+            os.replace(mtmp, meta_p)
+        except Exception as e:
+            _slog(f"delete-record meta 更新失败：{e}")
+
+    _slog(f"永久删除：{u[:120]}")
+    return {"ok": True, "u": u, "message": "已永久删除该资源，同步上游也不会再抓回"}
+
+
 def api_import_xlsx(d):
     """导入之前导出的备份，还原/合并进盘仓。
 
@@ -806,10 +821,14 @@ def api_import_xlsx(d):
         if _fetch_lock_busy():
             return {"ok": False, "message": "抓取任务运行中，请稍后再试"}
         records = _read_json(RECORDS_PATH) or []
+        blocked = _deleted_urls()
         have = {(r.get("u") or "").strip() for r in records}
         rec_by_url = {(r.get("u") or "").strip(): r for r in records}
         added, skipped, cov_patched = 0, 0, 0
         for r in imported:
+            if r["u"] in blocked:
+                skipped += 1
+                continue
             if r["u"] in have:
                 skipped += 1
                 # 已存在的记录也要补挂封面：上游同步可能因配额用尽跳过封面下载，
@@ -887,6 +906,506 @@ def api_import_xlsx(d):
             "total": len(records), "message": msg}
 
 
+# ================= R2 云端备份（boto3 / S3 兼容） =================
+# 只备份：records.json、covers/、user_edits.json + 一份 manifest.json。
+# 不备份：resources.db（可由清单重建）、xlsx、用户上游配置、tg_*、日志、配额。
+# 密钥默认来自 data/cloud_backup.json，环境变量仅作覆盖；不进仓库、不进镜像。
+# 浏览器不直连云端，由本服务端收发。
+
+R2_RECORDS = "records.json"
+R2_EDITS = "user_edits.json"
+R2_MANIFEST = "manifest.json"
+R2_COVER_PREFIX = "covers/"
+R2_CONFIG_PATH = os.path.join(DATA_DIR, "cloud_backup.json")
+# 每次备份成功的时间记录（仅本地，用于页面显示“上次备份”；不参与上传，也不对外公开）。
+R2_STATE_PATH = os.path.join(DATA_DIR, "cloud_backup_state.json")
+_R2_BACKUP_LOCK = threading.Lock()
+
+
+def _r2_state():
+    """读本地备份记录；文件不存在或损坏时返回空字典。"""
+    st = _read_json(R2_STATE_PATH)
+    return st if isinstance(st, dict) else {}
+
+
+def _r2_state_save(**fields):
+    """记录最近一次成功备份的时间与数量。原子写入，失败只记日志不影响备份结果。"""
+    st = _r2_state()
+    st.update(fields)
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        tmp = R2_STATE_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(st, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, R2_STATE_PATH)
+    except Exception as e:
+        _slog(f"备份时间记录写入失败：{e!r}")
+    return st
+
+
+def _r2_last_backup(remote=None):
+    """上次成功备份时间：优先本地记录（不依赖网络），没有时退回云端清单时间。"""
+    st = _r2_state()
+    if st.get("last_success_at"):
+        return {"at": st.get("last_success_at"),
+                "count": st.get("last_count"),
+                "covers": st.get("last_covers"),
+                "runs": st.get("total_runs"),
+                "source": "local"}
+    if isinstance(remote, dict) and remote.get("exported_at"):
+        return {"at": remote.get("exported_at"),
+                "count": remote.get("count"),
+                "covers": remote.get("covers"),
+                "runs": None,
+                "source": "cloud"}
+    return None
+
+
+def _r2_config():
+    """读取云端备份配置；返回 (cfg, missing_list)。
+
+    默认从本地独立文件 data/cloud_backup.json 读取，Windows 与 NAS 一致；
+    同名环境变量可临时覆盖文件值。配置文件已在 .gitignore 中排除，不进仓库、
+    不打进镜像，也不会被备份到云端。
+    """
+    saved = _read_json(R2_CONFIG_PATH)
+    if not isinstance(saved, dict):
+        saved = {}
+
+    def setting(file_key, env_key, default=""):
+        value = os.environ.get(env_key)
+        if value is None or not str(value).strip():
+            value = saved.get(file_key, default)
+        return str(value).strip()
+
+    cfg = {
+        "account_id": setting("account_id", "R2_ACCOUNT_ID"),
+        "access_key": setting("access_key_id", "R2_ACCESS_KEY_ID"),
+        "secret_key": setting("secret_access_key", "R2_SECRET_ACCESS_KEY"),
+        "bucket": setting("bucket", "R2_BUCKET"),
+        "prefix": (setting("prefix", "R2_PREFIX", "panvault").strip("/") or "panvault"),
+        "endpoint": setting("endpoint", "R2_ENDPOINT"),
+        # 非 Cloudflare R2 的 S3 兼容服务（如 Backblaze B2）需填写对应区域名；
+        # 留空时沿用 R2 的 "auto"。
+        "region": (setting("region", "R2_REGION") or "auto"),
+    }
+    missing = [k for k in ("access_key", "secret_key", "bucket") if not cfg[k]]
+    if not cfg["endpoint"] and cfg["account_id"]:
+        cfg["endpoint"] = f"https://{cfg['account_id']}.r2.cloudflarestorage.com"
+    if not cfg["endpoint"] and "endpoint" not in missing:
+        missing.append("account_id")
+    return cfg, missing
+
+
+def _r2_client(cfg, quick=False):
+    import boto3
+    from botocore.config import Config as BotoConfig
+    # 状态概览只做一次短超时查询，避免云端网络抖动拖住网页；
+    # 真正的备份/恢复仍使用下面的完整重试策略。
+    if quick:
+        timeout_cfg = BotoConfig(
+            retries={"max_attempts": 0, "mode": "standard"},
+            connect_timeout=3,
+            read_timeout=5,
+            max_pool_connections=4,
+        )
+    else:
+        timeout_cfg = BotoConfig(
+            retries={"max_attempts": 8, "mode": "adaptive"},
+            connect_timeout=15,
+            read_timeout=60,
+            max_pool_connections=4,
+        )
+    return boto3.client(
+        "s3",
+        endpoint_url=cfg["endpoint"],
+        aws_access_key_id=cfg["access_key"],
+        aws_secret_access_key=cfg["secret_key"],
+        region_name=cfg["region"],
+        config=timeout_cfg,
+    )
+
+
+def _r2_key(cfg, name):
+    return f"{cfg['prefix']}/{name}"
+
+
+def _r2_call(fn, *args, **kwargs):
+    """对单个 S3 调用做应用层重试，吸收 SSL EOF / 连接重置等瞬时网络错误。
+
+    boto3 自带的 retries 只覆盖部分可重试错误；对上传/下载流式 Body 时的
+    SSLError、ConnectionError 需要在这里补一层，否则长城宽带等抖动环境下
+    173 张封面传到一半就会整体失败。
+    """
+    import time as _t
+    last = None
+    for attempt in range(5):
+        try:
+            return fn(*args, **kwargs)
+        except Exception as e:
+            name = type(e).__name__
+            transient = ("SSLError", "ConnectionError", "ConnectTimeoutError",
+                         "ReadTimeoutError", "EndpointConnectionError",
+                         "IncompleteRead", "ConnectionClosedError")
+            # botocore 把这些包成多种类型，用名字匹配兜底
+            msg = str(e)
+            is_net = any(t in name for t in transient) or any(
+                s in msg for s in ("UNEXPECTED_EOF", "EOF occurred", "Connection reset",
+                                   "timed out", "Connection aborted", "Broken pipe",
+                                   "10054", "10060"))
+            last = e
+            if not is_net or attempt == 4:
+                raise
+            _t.sleep(1.5 * (attempt + 1))
+    raise last
+
+
+def _r2_get_bytes(s3, **kwargs):
+    """下载整个对象，读取 Body 的过程也纳入瞬时网络错误重试。"""
+    def download():
+        obj = s3.get_object(**kwargs)
+        body = obj["Body"]
+        try:
+            return body.read()
+        finally:
+            body.close()
+    return _r2_call(download)
+
+
+def _r2_local_covers():
+    cdir = os.path.join(DATA_DIR, "covers")
+    if not os.path.isdir(cdir):
+        return cdir, []
+    files = [fn for fn in os.listdir(cdir)
+             if fn.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))]
+    return cdir, files
+
+
+def api_r2_status(d):
+    """只读：本地与远端 R2 的版本/数量概览，供按钮提示用。"""
+    cfg, missing = _r2_config()
+    records = _read_json(RECORDS_PATH) or []
+    _cdir, local_covers = _r2_local_covers()
+    remote = None
+    remote_error = False
+    if not missing:
+        obj = None
+        try:
+            s3 = _r2_client(cfg, quick=True)
+            obj = s3.get_object(Bucket=cfg["bucket"], Key=_r2_key(cfg, R2_MANIFEST))
+            remote = json.loads(obj["Body"].read().decode("utf-8"))
+        except Exception:
+            # 网络失败与“从未备份”必须区分，前端不能因此误报没有云端备份。
+            remote_error = True
+        finally:
+            if obj is not None:
+                obj["Body"].close()
+    return {
+        "ok": True,
+        "configured": not missing,
+        "missing": missing,
+        "local": {"count": len(records), "covers": len(local_covers),
+                  "mtime": _mtime(RECORDS_PATH)},
+        "remote": remote,
+        "remote_error": remote_error,
+        "last_backup": _r2_last_backup(remote),
+        # 仅用于页面展示备份去向，不包含任何密钥。
+        "destination": {"endpoint": cfg["endpoint"], "bucket": cfg["bucket"],
+                        "prefix": cfg["prefix"]},
+    }
+
+
+def api_r2_backup(d):
+    """备份清单 + 封面 + 编辑层；封面按内容增量上传，相同文件不重传。
+
+    每点一次就完整跑一次；上一次还没结束就直接拒绝，避免两次上传互相覆盖。
+    Pro 完整版特权：未授权返回 pro_required。
+    """
+    gate = _pro_gate("r2_backup")
+    if gate:
+        return gate
+    cfg, missing = _r2_config()
+    if missing:
+        return {"ok": False, "configured": False,
+                "message": "云端备份未配置：请检查 data/cloud_backup.json，缺少 " + "、".join(missing)}
+    if not _R2_BACKUP_LOCK.acquire(blocking=False):
+        return {"ok": False, "configured": True,
+                "message": "上一次云端备份还在进行中，请等它完成后再点"}
+    try:
+        return _r2_backup_run(cfg)
+    finally:
+        _R2_BACKUP_LOCK.release()
+
+
+def _r2_backup_run(cfg):
+    records = _read_json(RECORDS_PATH) or []
+    edits = _read_json(USER_EDITS_PATH) or {}
+    if not isinstance(edits, dict):
+        edits = {}
+    cdir, local_covers = _r2_local_covers()
+    local_set = set(local_covers)
+
+    try:
+        s3 = _r2_client(cfg)
+
+        records_bytes = json.dumps(records, ensure_ascii=False,
+                                   separators=(",", ":")).encode("utf-8")
+        _r2_call(s3.put_object, Bucket=cfg["bucket"], Key=_r2_key(cfg, R2_RECORDS),
+                      Body=records_bytes, ContentType="application/json")
+        edits_bytes = json.dumps(edits, ensure_ascii=False,
+                                 indent=1).encode("utf-8")
+        _r2_call(s3.put_object, Bucket=cfg["bucket"], Key=_r2_key(cfg, R2_EDITS),
+                      Body=edits_bytes, ContentType="application/json")
+
+        cover_prefix = _r2_key(cfg, R2_COVER_PREFIX)
+        remote_covers = {}
+        paginator = s3.get_paginator("list_objects_v2")
+        for page in paginator.paginate(Bucket=cfg["bucket"], Prefix=cover_prefix):
+            for obj in page.get("Contents", []):
+                fn = obj["Key"][len(cover_prefix):]
+                if fn:
+                    remote_covers[fn] = obj
+
+        import hashlib
+        uploaded = unchanged = 0
+        for fn in local_covers:
+            # 读成 bytes：既便于重试，也能计算内容指纹。
+            with open(os.path.join(cdir, fn), "rb") as f:
+                data = f.read()
+            remote = remote_covers.get(fn)
+            etag = (remote.get("ETag") or "").strip('"') if remote else ""
+            # 本功能一律用 put_object 上传完整小文件，B2 返回的 ETag 是内容 MD5。
+            # 文件名相同且大小、MD5 都相同，说明内容没变，不再上传几十 MB 旧封面。
+            if (remote and remote.get("Size") == len(data)
+                    and etag == hashlib.md5(data).hexdigest()):
+                unchanged += 1
+                continue
+            _r2_call(s3.put_object, Bucket=cfg["bucket"], Key=cover_prefix + fn, Body=data)
+            uploaded += 1
+
+        pruned = 0
+        for fn in set(remote_covers) - local_set:
+            _r2_call(s3.delete_object, Bucket=cfg["bucket"], Key=cover_prefix + fn)
+            pruned += 1
+
+        manifest = {
+            "version": (_read_json(os.path.join(BASE_DIR, "version.json")) or {}).get("version", "unknown"),
+            "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "local_ts": time.time(),
+            "count": len(records),
+            "covers": len(local_covers),
+            "edits": len(edits),
+            "records_sha1": hashlib.sha1(records_bytes).hexdigest(),
+        }
+        _r2_call(s3.put_object, Bucket=cfg["bucket"], Key=_r2_key(cfg, R2_MANIFEST),
+                      Body=json.dumps(manifest, ensure_ascii=False,
+                                      indent=1).encode("utf-8"),
+                      ContentType="application/json")
+    except Exception as e:
+        _slog(f"R2 备份失败：{e}")
+        return {"ok": False, "configured": True, "message": f"备份到云端失败：{e}"}
+
+    _slog(f"R2 备份完成：清单 {len(records)}，新传封面 {uploaded}，"
+          f"相同跳过 {unchanged}，清理旧封面 {pruned}，编辑 {len(edits)}")
+    # 记录本次成功时间，页面据此显示“上次备份”，不依赖再次联网查询云端。
+    prev_runs = _r2_state().get("total_runs") or 0
+    _r2_state_save(last_success_at=manifest["exported_at"],
+                   last_ts=manifest["local_ts"],
+                   last_count=len(records),
+                   last_covers=len(local_covers),
+                   last_uploaded=uploaded,
+                   last_unchanged=unchanged,
+                   total_runs=prev_runs + 1)
+    msg = (f"✓ 已备份到云端：清单 {len(records)} 条，"
+           f"新传封面 {uploaded} 张，相同封面跳过 {unchanged} 张")
+    if pruned:
+        msg += f"，清理旧封面 {pruned} 张"
+    return {"ok": True, "configured": True, "count": len(records),
+            "covers": uploaded, "unchanged": unchanged, "pruned": pruned,
+            "edits": len(edits), "total_covers": len(local_covers),
+            "exported_at": manifest["exported_at"], "message": msg,
+            "last_backup": _r2_last_backup()}
+
+
+def api_r2_restore(d):
+    """从 R2 拉取最近一次备份，按链接合并去重：已有不动，没有的还原。
+    Pro 完整版特权：未授权返回 pro_required。
+    """
+    gate = _pro_gate("r2_restore")
+    if gate:
+        return gate
+    cfg, missing = _r2_config()
+    if missing:
+        return {"ok": False, "configured": False,
+                "message": "云端备份未配置：请检查 data/cloud_backup.json，缺少 " + "、".join(missing)}
+    if _sync["running"] or _fetch_lock_busy():
+        return {"ok": False, "message": "同步/抓取任务运行中，请等完成后再恢复"}
+
+    try:
+        s3 = _r2_client(cfg)
+        try:
+            manifest = json.loads(_r2_get_bytes(
+                s3, Bucket=cfg["bucket"], Key=_r2_key(cfg, R2_MANIFEST)
+            ).decode("utf-8"))
+        except Exception:
+            return {"ok": False, "configured": True,
+                    "message": "云端还没有备份（缺少 manifest），请先备份一次"}
+        remote_records = json.loads(_r2_get_bytes(
+            s3, Bucket=cfg["bucket"], Key=_r2_key(cfg, R2_RECORDS)
+        ).decode("utf-8"))
+        if not isinstance(remote_records, list):
+            return {"ok": False, "message": "云端清单格式异常，无法恢复"}
+        try:
+            remote_edits = json.loads(_r2_get_bytes(
+                s3, Bucket=cfg["bucket"], Key=_r2_key(cfg, R2_EDITS)
+            ).decode("utf-8")) or {}
+        except Exception:
+            remote_edits = {}
+        if not isinstance(remote_edits, dict):
+            remote_edits = {}
+    except Exception as e:
+        _slog(f"R2 恢复拉取失败：{e}")
+        return {"ok": False, "configured": True, "message": f"从云端拉取失败：{e}"}
+
+    with _add_lock:
+        records = _read_json(RECORDS_PATH) or []
+        have = {(r.get("u") or "").strip() for r in records}
+        rec_by_url = {(r.get("u") or "").strip(): r for r in records}
+        added = skipped = cov_patched = 0
+        cdir, _ = _r2_local_covers()
+        os.makedirs(cdir, exist_ok=True)
+
+        # 无链接记录无法按 URL 去重，改用完整内容指纹和出现次数合并；
+        # 这样空目录能全部还原，重复恢复也不会反复添加。
+        blank_existing = {}
+        for old in records:
+            if not (old.get("u") or "").strip():
+                key = json.dumps(old, ensure_ascii=False, sort_keys=True,
+                                 separators=(",", ":"))
+                blank_existing[key] = blank_existing.get(key, 0) + 1
+
+        cover_prefix = _r2_key(cfg, R2_COVER_PREFIX)
+        remote_cover_files = set()
+        try:
+            paginator = s3.get_paginator("list_objects_v2")
+            for page in paginator.paginate(Bucket=cfg["bucket"], Prefix=cover_prefix):
+                for o in page.get("Contents", []):
+                    fn = o["Key"][len(cover_prefix):]
+                    if fn:
+                        remote_cover_files.add(fn)
+        except Exception:
+            remote_cover_files = set()
+
+        restored_covers = 0
+        for fn in remote_cover_files:
+            local_path = os.path.join(cdir, fn)
+            if not os.path.exists(local_path):
+                try:
+                    data = _r2_get_bytes(s3, Bucket=cfg["bucket"], Key=cover_prefix + fn)
+                    with open(local_path, "wb") as f:
+                        f.write(data)
+                    restored_covers += 1
+                except Exception:
+                    continue
+
+        blocked = _deleted_urls()
+        for r in remote_records:
+            u = (r.get("u") or "").strip()
+            if u in blocked:
+                skipped += 1
+                continue
+            if not u:
+                key = json.dumps(r, ensure_ascii=False, sort_keys=True,
+                                 separators=(",", ":"))
+                if blank_existing.get(key, 0) > 0:
+                    blank_existing[key] -= 1
+                    skipped += 1
+                    continue
+                records.append(r)
+                added += 1
+                continue
+            if u in have:
+                skipped += 1
+                old = rec_by_url.get(u)
+                if old is not None:
+                    cur = old.get("cov_path") or ""
+                    cur_ok = bool(cur) and os.path.exists(
+                        os.path.join(DATA_DIR, cur.lstrip("/").replace("/", os.sep)))
+                    if not cur_ok and r.get("cov_path"):
+                        fn = os.path.basename(r["cov_path"])
+                        if fn and os.path.exists(os.path.join(cdir, fn)):
+                            old["cov_path"] = r["cov_path"]
+                            cov_patched += 1
+                continue
+            records.append(r)
+            have.add(u)
+            added += 1
+
+        # 合并编辑层：本地已有键不被远端覆盖（保护本机手动修改）
+        local_edits = _read_json(USER_EDITS_PATH) or {}
+        if not isinstance(local_edits, dict):
+            local_edits = {}
+        merged_edits = dict(local_edits)
+        edits_merged = 0
+        for u, e in remote_edits.items():
+            if u and u not in merged_edits:
+                merged_edits[u] = e
+                edits_merged += 1
+
+        # 原子写 records.json / user_edits.json
+        tmp = RECORDS_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(records, f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, RECORDS_PATH)
+        etmp = USER_EDITS_PATH + ".tmp"
+        with open(etmp, "w", encoding="utf-8") as f:
+            json.dump(merged_edits, f, ensure_ascii=False, indent=1)
+        os.replace(etmp, USER_EDITS_PATH)
+
+        # SQLite 全量重建 + meta 统计重算（与导入还原同一套逻辑）
+        try:
+            import fetch
+            fetch.save_to_db(records, time.strftime("%Y-%m-%d %H:%M:%S"))
+        except Exception as e:
+            _slog(f"R2 恢复 DB 重建失败：{e}")
+        try:
+            from collections import Counter
+            meta_p = os.path.join(DATA_DIR, "meta.json")
+            meta = _read_json(meta_p) or {}
+            cnt = Counter(r.get("b") or "未分类" for r in records)
+            meta["total"] = len(records)
+            meta["boards"] = [{"name": n, "count": c} for n, c in cnt.most_common()]
+            tc = Counter()
+            for r in records:
+                parts = [x.strip() for x in (r.get("t") or "").replace("；", ";")
+                         .replace("，", ";").replace("、", ";").split(";") if x.strip()]
+                if not parts:
+                    tc["未分类"] += 1
+                for x in parts:
+                    tc[x] += 1
+            meta["tags"] = dict(tc.most_common(80))
+            meta["fetched_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            mtmp = meta_p + ".tmp"
+            with open(mtmp, "w", encoding="utf-8") as f:
+                json.dump(meta, f, ensure_ascii=False, separators=(",", ":"))
+            os.replace(mtmp, meta_p)
+        except Exception as e:
+            _slog(f"R2 恢复 meta 重算失败：{e}")
+
+    msg = f"✓ 从云端恢复完成：新增 {added} 条"
+    if skipped:
+        msg += f"，跳过已有 {skipped} 条"
+    if restored_covers:
+        msg += f"，还原封面 {restored_covers} 张"
+    if cov_patched:
+        msg += f"，补挂封面 {cov_patched} 条"
+    if edits_merged:
+        msg += f"，合并编辑 {edits_merged} 条"
+    return {"ok": True, "added": added, "skipped": skipped,
+            "covers": restored_covers, "cov_patched": cov_patched,
+            "edits": edits_merged, "total": len(records), "message": msg}
+
+
 def api_check_link(d):
     """网盘链接有效性检测（尽力而为）。
 
@@ -897,6 +1416,15 @@ def api_check_link(d):
     """
     import urllib.request
     import urllib.error
+
+    # 免费版链接检测限流：单次最多 5 条（60 秒窗口），Pro 版无限制全库巡检
+    if not _pro_active():
+        now = time.time()
+        _FREE_CHECK_TS[:] = [t for t in _FREE_CHECK_TS if now - t < 60]
+        if len(_FREE_CHECK_TS) >= FREE_CHECK_LIMIT:
+            return {"ok": False, "pro_required": True, "status": "unknown",
+                    "message": "免费版单次最多检测 5 条，解锁 Pro 完整版可无限制全库巡检"}
+        _FREE_CHECK_TS.append(now)
 
     u = (d.get("u") or "").strip()
     if not u or not re.match(r"^https?://", u, re.I):
@@ -962,6 +1490,15 @@ def api_check_link(d):
 
 TG_CFG_PATH = os.path.join(DATA_DIR, "tg_config.json")
 USER_EDITS_PATH = os.path.join(DATA_DIR, "user_edits.json")   # 界面手动编辑覆盖层
+
+
+def _deleted_urls():
+    """永久删除（屏蔽）的链接集合：由编辑弹窗写入 user_edits.json 的 deleted 标记。"""
+    edits = _read_json(USER_EDITS_PATH) or {}
+    if not isinstance(edits, dict):
+        return set()
+    return {u.strip() for u, e in edits.items()
+            if isinstance(u, str) and isinstance(e, dict) and e.get("deleted")}
 TG_SESS_PATH = os.path.join(DATA_DIR, "tg_session")
 TG_OUT_PATH = os.path.join(DATA_DIR, "tg_links.json")
 
@@ -1249,13 +1786,26 @@ def api_tg(d):
         return {"ok": False, "message": f"未知 action：{act}", **_tg_status_view()}
 
 
-# ---- 内置定时抓取：服务开着就自动更新（不再依赖单独的后台调度进程） ----
-AUTO_INTERVAL_HOURS = 24     # 抓取间隔（小时）：每天最多自动同步一次
-AUTO_FIRST_DELAY_MIN = 2     # 启动后首次抓取延迟（分钟）
-AUTO_DAILY_SRC = "recent"    # 每天自动只拉「最近更新」（1~2 个请求，配额最省）
-AUTO_FULL_INTERVAL_DAYS = 7  # 每 7 天自动刷一次资料归档（金山1 全量，含最近更新）
-AUTO_LAST_PATH = os.path.join(DATA_DIR, "_last_auto_sync")   # 上次自动同步时间戳（跨重启）
-AUTO_FULL_PATH = os.path.join(DATA_DIR, "_last_full_ok")     # 上次资料归档全量成功（fetch.py 记账）
+# ---- 内置定时任务：东八区（Asia/Shanghai）凌晨 03:00~04:00 静默执行 ----
+# 启动时不联网、不抓取、不备份；每天仅在固定窗口执行，避免打开页面时抢占网络与配额。
+AUTO_TZ = timezone(timedelta(hours=8))      # 东八区固定偏移（无需容器安装 tzdata）
+AUTO_SYNC_HHMM = (3, 0)                     # 每天 03:00 自动同步上游
+AUTO_BACKUP_HHMM = (3, 5)                   # 同步结束后（约 03:05 起）自动备份到云端（只备份，绝不自动恢复）
+AUTO_INTERVAL_HOURS = 24                    # 自动同步最小间隔（跨重启防重复）
+AUTO_DAILY_SRC = "recent"                   # 每天自动同步所有已启用的自定义上游源
+AUTO_FULL_INTERVAL_DAYS = 7                 # 每 7 天执行一次完整同步（兼容旧计时文件）
+AUTO_LAST_PATH = os.path.join(DATA_DIR, "_last_auto_sync")     # 上次自动同步时间戳
+AUTO_FULL_PATH = os.path.join(DATA_DIR, "_last_full_ok")       # 上次资料归档全量成功（fetch.py 记账）
+AUTO_BACKUP_DAY_PATH = os.path.join(DATA_DIR, "_last_auto_backup")  # 上次自动备份日期（东八区 YYYY-MM-DD）
+AUTO_BACKUP_SWITCH_PATH = os.path.join(DATA_DIR, "_r2_auto_switch.json")  # Pro 定时自动云端备份开关
+FREE_BATCH_LIMIT = 3        # 免费版批量导入单次上限
+FREE_CHECK_LIMIT = 5        # 免费版链接检测单次上限
+_FREE_CHECK_TS = []         # 免费版链接检测 60 秒滑动窗口
+
+
+def _cst_now():
+    """当前东八区时间。"""
+    return datetime.now(AUTO_TZ)
 
 
 def _read_ts(path):
@@ -1285,43 +1835,429 @@ def _write_last_auto():
         pass
 
 
-def auto_loop():
-    """定时抓取线程。每天最多自动同步一次；手动点「同步上游」随时可用、不受影响。
+def _read_auto_backup_day():
+    try:
+        with open(AUTO_BACKUP_DAY_PATH) as f:
+            return f.read().strip()
+    except Exception:
+        return ""
 
-    省配额策略（按各上游实际更新频率分配）：
-    - 日常（每天）：只拉「最近更新」一张表（1~2 个请求）——唯一还在活跃更新的源
-    - 每 7 天：自动刷一次资料归档（金山1 全量，含最近更新）
-    - 金山2/飞书1 已停更，自动任务不再拉取（数据沿用上次，手动按钮仍可用）
+
+def _write_auto_backup_day(day):
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(AUTO_BACKUP_DAY_PATH, "w") as f:
+            f.write(day)
+    except Exception:
+        pass
+
+
+def _auto_sync_once():
+    """03:00 窗口：同步所有已启用的自定义上游源（未配置时跳过）。"""
+    if time.time() - _read_last_auto() < AUTO_INTERVAL_HOURS * 3600:
+        _slog("定时抓取跳过：24 小时内已自动同步过")
+        return
+    with _sync_lock:
+        busy = _sync["running"]
+    if busy:
+        _slog("定时抓取跳过：已有同步在跑")
+        return
+    full_days = (time.time() - _read_ts(AUTO_FULL_PATH)) / 86400
+    src = "kingshan1" if full_days >= AUTO_FULL_INTERVAL_DAYS else AUTO_DAILY_SRC
+    _slog(f"定时抓取开始（{src}：{'资料归档全量' if src == 'kingshan1' else '仅最近更新'}）")
+    _write_last_auto()   # 先记账再跑，卡死/重启也不会重复
+    try:
+        r = start_sync(src)
+        if r == "busy":
+            _slog("定时抓取跳过：已有同步在跑")
+    except Exception as e:
+        _slog(f"定时抓取启动失败 {e!r}")
+
+
+def _auto_backup_once():
+    """03:05 起：Pro 已开启定时自动备份且授权有效时，静默备份到云端；绝不自动恢复。"""
+    if not _r2_auto_enabled() or not _pro_active():
+        _slog("定时云端备份跳过：未开启或 Pro 授权无效")
+        return
+    day = _cst_now().strftime("%Y-%m-%d")
+    if _read_auto_backup_day() == day:
+        return
+    cfg, missing = _r2_config()
+    if missing:
+        _slog("定时云端备份跳过：data/cloud_backup.json 未配置或未填全 " + "、".join(missing))
+        return
+    _write_auto_backup_day(day)
+    try:
+        res = api_r2_backup({})
+        _slog(("定时云端备份完成：" if res.get("ok") else "定时云端备份失败：")
+              + (res.get("message") or ""))
+    except Exception as e:
+        _slog(f"定时云端备份异常 {e!r}")
+
+
+def auto_loop():
+    """定时线程：严格按东八区（北京时间，UTC+8）每天凌晨 03:00 执行一次增量同步；
+    同步结束后（约 03:05 起）执行当日云端备份（仅 Pro 开启且配置齐全时生效）。
+    其余时间静默等待；启动服务或刷新页面绝不触发同步/备份，不消耗任何接口额度。
+    手动同步与手动恢复随时可用、不受影响。
     """
-    _slog(f"定时抓取已启动：每天一次轻量同步（仅最近更新），"
-          f"每 {AUTO_FULL_INTERVAL_DAYS} 天自动刷资料归档；"
-          f"首次 {AUTO_FIRST_DELAY_MIN} 分钟后")
-    time.sleep(AUTO_FIRST_DELAY_MIN * 60)
+    _slog("定时任务已启动（严格东八区 UTC+8）：每天凌晨 03:00 自动同步一次已启用的上游源，"
+          "同步结束后自动备份到云端；启动与刷新页面绝不触发同步/备份，启动时不联网")
     while True:
-        # 距上次自动同步不足一个周期（如中途重启过服务）→ 本轮跳过
-        if time.time() - _read_last_auto() >= AUTO_INTERVAL_HOURS * 3600:
-            # 已有同步在跑（用户手点）就跳过本轮，绝不和手动同步抢锁
+        now = _cst_now()
+        # 按北京时间精准计算距下一个 03:00:00 的秒数
+        sync_at = now.replace(hour=AUTO_SYNC_HHMM[0], minute=AUTO_SYNC_HHMM[1],
+                              second=0, microsecond=0)
+        if sync_at <= now:
+            sync_at += timedelta(days=1)
+        time.sleep((sync_at - now).total_seconds() + 1)   # 越过整点 1 秒，避免边界抖动
+        # 03:00：增量同步所有已启用源（24 小时记账防跨重启重复执行）
+        _auto_sync_once()
+        # 03:05 起：等同步真正跑完后执行当日云端备份（当日记账，一天最多一次）
+        while True:
             with _sync_lock:
                 busy = _sync["running"]
             if not busy:
-                full_days = (time.time() - _read_ts(AUTO_FULL_PATH)) / 86400
-                full_due = full_days >= AUTO_FULL_INTERVAL_DAYS
-                src = "kingshan1" if full_due else AUTO_DAILY_SRC
-                mode_txt = (f"资料归档全量（距上次 {full_days:.0f} 天）"
-                            if full_due else "轻量模式（仅最近更新）")
-                _slog(f"定时抓取开始：{mode_txt}")
-                _write_last_auto()   # 先记账再跑，卡死/重启也不会重复
-                try:
-                    r = start_sync(src)
-                    if r == "quota":
-                        _slog("定时抓取跳过：金山接口今日配额已用尽")
-                    elif r == "busy":
-                        _slog("定时抓取跳过：已有同步在跑")
-                except Exception as e:
-                    _slog(f"定时抓取启动失败 {e!r}")
-        # 每小时醒来查一次（而不是睡满 24h）：跨重启记账的时间戳可能
-        # 落在检查周期中间，睡满一天会错过到期点、实际间隔变成两天
-        time.sleep(3600)
+                break
+            time.sleep(20)
+        _auto_backup_once()
+
+
+# ==================== v3.2.0 一机一码设备绑定 + 四档商业授权 ====================
+SECRET_SALT = "PanVault_Pro_Salt_2026"
+PAY_SUBDOMAIN = "panvault-pay"
+PAY_API_BASE = f"https://{PAY_SUBDOMAIN}.pages.dev"
+MACHINE_ID_PATH = os.path.join(DATA_DIR, ".machine_id")
+LICENSE_PATH = os.path.join(DATA_DIR, "pro_license.json")
+PRO_TIERS = {
+    "PV7D":   {"label": "Pro 周卡", "days": 7,    "price": "¥5.9"},
+    "PV30D":  {"label": "Pro 月卡", "days": 30,   "price": "¥14.9"},
+    "PV365D": {"label": "Pro 年卡", "days": 365,  "price": "¥39.9"},
+    "PVMAX":  {"label": "终身版 MAX", "days": None, "price": "¥69.9"},
+}
+DESKTOP_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+_MID_RE = re.compile(r"^PVM-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$")
+_CODE_RE = re.compile(r"^(PV7D|PV30D|PV365D|PVMAX)-([0-9A-Z]{4})-([0-9A-Z]{4})-([0-9A-Z]{4})$")
+
+
+def _win_hw_uuid():
+    """Windows 取主板/系统 UUID；失败退回网卡 MAC。"""
+    cmds = [
+        ["wmic", "csproduct", "get", "uuid"],
+        ["powershell", "-NoProfile", "-Command",
+         "(Get-CimInstance Win32_ComputerSystemProduct).UUID"],
+    ]
+    for cmd in cmds:
+        try:
+            out = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=6,
+                creationflags=CREATE_NO_WINDOW,
+            )
+            txt = (out.stdout or "").strip()
+            for line in txt.splitlines():
+                line = line.strip()
+                if re.fullmatch(r"[0-9A-Fa-f-]{36}", line):
+                    return line
+        except Exception:
+            continue
+    return f"mac-{uuid.getnode():012x}"
+
+
+def get_machine_id():
+    """一机一码设备指纹：持久化在 data/.machine_id，Windows/Docker 均稳定。
+
+    优先读取已持久化的设备码（容器挂载 data/ 后重启、升级都不变）；
+    只有文件不存在时才生成一次并永久写入，避免重装/升级导致设备码漂移。
+    """
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        if os.path.isfile(MACHINE_ID_PATH):
+            with open(MACHINE_ID_PATH, "r", encoding="utf-8") as f:
+                existing = f.read().strip().upper()
+            if _MID_RE.fullmatch(existing):
+                return existing
+        if os.name == "nt":
+            raw = _win_hw_uuid()
+            digest = hashlib.sha256((SECRET_SALT + "|" + raw).encode("utf-8")).hexdigest()[:12].upper()
+        else:
+            # Linux/Docker：随机生成后永久写入挂载的 data/，重启升级保持不变
+            digest = secrets.token_hex(6).upper()
+        mid = f"PVM-{digest[0:4]}-{digest[4:8]}-{digest[8:12]}"
+        tmp = MACHINE_ID_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(mid + "\n")
+        os.replace(tmp, MACHINE_ID_PATH)
+        try:
+            os.chmod(MACHINE_ID_PATH, 0o600)
+        except Exception:
+            pass
+        return mid
+    except Exception:
+        # 极端只读文件系统时退化为进程内固定值，保证接口可用
+        return "PVM-0000-0000-0000"
+
+
+def verify_pro_code(code):
+    """本地校验卡密前缀与 HMAC-SHA256 签名。
+
+    格式：PREFIX-XXXX-XXXX-SIG
+    SIG = HMAC-SHA256(SECRET_SALT, PREFIX + XXXX + XXXX)[:4].upper()
+    与 keygen / 云端发码端保持一致（已用 PVMAX-02U7-TAVB-5FAF 校验通过）。
+    """
+    code = (code or "").strip().upper()
+    m = _CODE_RE.fullmatch(code)
+    if not m:
+        return None
+    prefix, g1, g2, sig = m.groups()
+    payload = f"{prefix}-{g1}{g2}"
+    expect = hmac.new(SECRET_SALT.encode("utf-8"), payload.encode("utf-8"),
+                      hashlib.sha256).hexdigest()[:4].upper()
+    if not hmac.compare_digest(sig, expect):
+        return None
+    return prefix, PRO_TIERS[prefix]
+
+
+def _parse_iso(s):
+    try:
+        dt = datetime.fromisoformat(s)
+        return dt if dt.tzinfo else dt.replace(tzinfo=AUTO_TZ)
+    except Exception:
+        return None
+
+
+def _license_base(machine_id):
+    return {
+        "ok": True, "active": False, "tier": None, "tier_label": "",
+        "days": None, "days_left": 0, "activated_at": None, "expires_at": None,
+        "code": None, "machine_id": machine_id, "reason": "",
+    }
+
+
+def api_pro_status(_body=None):
+    """当前授权状态：过期自动降级免费版；machine_id 不一致视为无效（防拷贝盗用）。"""
+    mid = get_machine_id()
+    res = _license_base(mid)
+    lic = _read_json(LICENSE_PATH)
+    if not isinstance(lic, dict):
+        res["reason"] = "inactive"
+        return res
+    if (lic.get("machine_id") or "").upper() != mid:
+        res["reason"] = "machine_mismatch"
+        return res
+    tier = lic.get("tier")
+    if tier not in PRO_TIERS:
+        res["reason"] = "invalid_tier"
+        return res
+    exp = _parse_iso(lic.get("expires_at")) if lic.get("expires_at") else None
+    now = _cst_now()
+    if exp is not None and exp <= now:
+        res["reason"] = "expired"
+        return res
+    res.update({
+        "active": True, "tier": tier, "tier_label": PRO_TIERS[tier]["label"],
+        "days": PRO_TIERS[tier]["days"],
+        "days_left": max(1, int((exp - now).total_seconds() // 86400) + 1) if exp else 0,
+        "activated_at": lic.get("activated_at"),
+        "expires_at": lic.get("expires_at"),
+        "code": lic.get("code"),
+        "reason": "active",
+    })
+    return res
+
+
+# ---- Pro 完整版功能权限拦截（本地核心功能永久免费） ----
+PRO_FEATURES = {
+    "r2_backup":        "☁️ Cloudflare R2 云端备份与恢复（上传备份 / 从云端恢复 / 定时自动同步）",
+    "r2_restore":       "☁️ Cloudflare R2 云端备份与恢复（上传备份 / 从云端恢复 / 定时自动同步）",
+    "r2_auto":          "☁️ 定时自动云端备份（每日自动同步到云端）",
+    "batch_import":     "📦 批量导入与加密合集导出（免费版单次最多 3 条）",
+    "export_encrypted": "📦 批量导入与加密合集导出（加密合集包）",
+    "full_check":       "🔗 全库链接批量有效性巡检（免费版单次最多 5 条）",
+}
+
+
+def _pro_active():
+    """当前是否存在有效 Pro/MAX 授权（含过期与设备码校验）。"""
+    try:
+        return bool(api_pro_status().get("active"))
+    except Exception:
+        return False
+
+
+def _pro_gate(feature):
+    """未授权时返回统一 pro_required 响应；已授权返回 None。"""
+    if _pro_active():
+        return None
+    return {
+        "ok": False, "pro_required": True, "feature": feature,
+        "message": "「" + PRO_FEATURES.get(feature, "Pro 完整版功能")
+                   + "」属于 Pro 完整版特权，赞赏解锁后即可使用",
+    }
+
+
+def _r2_auto_enabled():
+    return bool((_read_json(AUTO_BACKUP_SWITCH_PATH) or {}).get("enabled"))
+
+
+def api_r2_auto(d):
+    """定时自动云端备份开关（Pro 特权，默认关闭）。"""
+    cfg, missing = _r2_config()
+    enabled = _r2_auto_enabled()
+    pro = _pro_active()
+    if (d.get("action") or "") == "set":
+        gate = _pro_gate("r2_auto")
+        if gate:
+            return gate
+        want = bool(d.get("enabled"))
+        tmp = AUTO_BACKUP_SWITCH_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"enabled": want}, f)
+        os.replace(tmp, AUTO_BACKUP_SWITCH_PATH)
+        enabled = want
+        return {"ok": True, "enabled": enabled, "pro_active": pro,
+                "message": "已开启每天 03:40 定时自动云端备份" if want else "已关闭定时自动云端备份"}
+    return {"ok": True, "enabled": enabled, "pro_active": pro,
+            "configured": not missing, "missing": missing}
+
+
+def api_batch_import(d):
+    """批量导入多条资源：免费版单次最多 3 条，Pro 版不限。"""
+    items = d.get("items") or []
+    if not isinstance(items, list):
+        return {"ok": False, "message": "批量导入内容格式不正确"}
+    if not _pro_active() and len(items) > FREE_BATCH_LIMIT:
+        return _pro_gate("batch_import")
+    if not items:
+        return {"ok": False, "message": "没有可导入的内容"}
+    added, skipped, failed = 0, 0, []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        try:
+            r = add_manual_record(it)
+            if r.get("ok"):
+                added += 1
+            elif "已存在" in (r.get("message") or "") or r.get("duplicate"):
+                skipped += 1
+            else:
+                failed.append(r.get("message") or "添加失败")
+        except Exception as e:
+            failed.append(str(e))
+    return {"ok": True, "added": added, "skipped": skipped, "failed": failed,
+            "message": "批量导入完成：新增 " + str(added) + " 条，跳过重复 " + str(skipped) + " 条"
+                       + ("，失败 " + str(len(failed)) + " 条" if failed else "")}
+
+
+def api_export_encrypted(d):
+    """加密合集包导出校验（Pro 特权）；校验通过由前端触发 /download-encrypted 下载。"""
+    gate = _pro_gate("export_encrypted")
+    if gate:
+        return gate
+    return {"ok": True, "url": "/download-encrypted?t=" + str(int(time.time()))}
+
+
+def _encrypt_bundle(payload, password):
+    """PBKDF2 派生密钥 + SHA256 流异或加密，附 magic 头便于识别。"""
+    salt = secrets.token_bytes(16)
+    key = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 100_000)
+    n_blocks = (len(payload) + 31) // 32
+    stream = b"".join(hashlib.sha256(key + i.to_bytes(4, "big")).digest()
+                      for i in range(n_blocks))
+    return b"PVENC1" + salt + bytes(a ^ b for a, b in zip(payload, stream))
+
+
+def build_encrypted_bundle(password="PanVault_v3"):
+    """生成加密合集包（.pvenv）：清单 + 编辑层 + 说明，Pro 专属。"""
+    import io as _io
+    import zipfile
+    buf = _io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        rec = _read_json(RECORDS_PATH) or []
+        z.writestr("records.json", json.dumps(rec, ensure_ascii=False))
+        z.writestr("user_edits.json", json.dumps(_read_json(USER_EDITS_PATH) or {}, ensure_ascii=False))
+        z.writestr("README.txt",
+                   "PanVault 加密合集包（Pro 完整版导出）\n"
+                   "解密密码：" + password + "\n"
+                   "格式：PVENC1 + 16B salt + AES-free SHA256 流异或密文（内层为标准 zip）\n")
+    return _encrypt_bundle(buf.getvalue(), password)
+
+
+def _cloud_bind(code, machine_id):
+    """向 Cloudflare Pages 云端核销一机一码绑定。返回 (ok, message, status)。"""
+    req = urllib.request.Request(
+        f"{PAY_API_BASE}/api/bind",
+        data=json.dumps({"code": code, "machine_id": machine_id},
+                        ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": DESKTOP_UA,
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            status = resp.status
+    except HTTPError as e:
+        raw = e.read().decode("utf-8", errors="replace") if hasattr(e, "read") else ""
+        status = e.code
+    except (URLError, TimeoutError, OSError) as e:
+        return False, f"无法连接云端授权服务，请检查网络后重试（{e}）", 0
+    try:
+        data = json.loads(raw)
+    except Exception:
+        data = {}
+    msg = ""
+    if isinstance(data, dict):
+        msg = data.get("message") or data.get("error") or data.get("msg") or ""
+    if status == 403:
+        return False, (msg or "该激活码已绑定其他设备，一机一码限制"), 403
+    if status >= 400:
+        return False, (msg or f"云端核销失败（HTTP {status}）"), status
+    if isinstance(data, dict) and data.get("ok") is True:
+        return True, msg, status
+    return False, (msg or "云端核销未通过，请确认卡密有效"), status
+
+
+def api_activate_pro(body):
+    """四档卡密激活：本地 HMAC 校验 → 云端 /api/bind 一机一码核销 → 落盘 pro_license.json。"""
+    code = str(body.get("code") or "").strip().upper()
+    checked = verify_pro_code(code)
+    if not checked:
+        return {"ok": False, "message": "激活码格式或签名校验失败，请检查卡密是否正确"}
+    tier, info = checked
+    mid = get_machine_id()
+    cloud_ok, cloud_msg, status = _cloud_bind(code, mid)
+    if not cloud_ok:
+        return {"ok": False, "message": cloud_msg, "cloud_status": status,
+                "machine_id": mid}
+    now = _cst_now()
+    exp = (now + timedelta(days=info["days"])).isoformat(timespec="seconds") if info["days"] else None
+    lic = {
+        "code": code, "tier": tier, "tier_label": info["label"],
+        "days": info["days"],
+        "activated_at": now.isoformat(timespec="seconds"),
+        "expires_at": exp,
+        "machine_id": mid,
+        "cloud_bound": True,
+    }
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        tmp = LICENSE_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(lic, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, LICENSE_PATH)
+        try:
+            os.chmod(LICENSE_PATH, 0o600)
+        except Exception:
+            pass
+    except Exception as e:
+        return {"ok": False, "message": f"授权信息写入失败：{e}"}
+    res = api_pro_status()
+    res["message"] = f"激活成功！{info['label']}已绑定本机（{mid}）"
+    return res
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -1334,6 +2270,32 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
         self.send_header("Pragma", "no-cache")
         super().end_headers()
+
+    # SimpleHTTPRequestHandler 默认会公开整个 BASE_DIR，并生成目录列表。
+    # 这里只允许页面明确需要的文件，配置、凭证、源码、日志和其他目录一律 404。
+    PUBLIC_STATIC_FILES = frozenset({
+        "",                      # / → index.html
+        "/index.html",
+        "/settings.html",        # 后台设置页（自定义上游源管理）
+        "/logo.png",
+        "/favicon.png",
+        "/version.json",
+        "/data/records.json",
+        "/data/meta.json",
+        "/data/status.json",
+        "/data/donate_wx.jpg",    # 赞赏弹窗：微信收款码
+        "/data/donate_ali.jpg",   # 赞赏弹窗：支付宝收款码
+    })
+
+    @classmethod
+    def public_static_allowed(cls, path):
+        return path in cls.PUBLIC_STATIC_FILES
+
+    def guess_type(self, path):
+        """收款码固定返回 image/jpeg，避免 Windows 注册表 mime 映射不稳定。"""
+        if path.endswith(("/data/donate_wx.jpg", "/data/donate_ali.jpg")):
+            return "image/jpeg"
+        return super().guess_type(path)
 
     def do_GET(self):
         path = self.path.split("?")[0].rstrip("/")
@@ -1352,65 +2314,91 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
         # /api/sync   → 触发一次上游同步（POST 更合适，但 GET 也支持便于测试）
         # /api/sync-status → 查询同步进度
-        if path == "/api/env":
-            keys = [k for k in os.environ if "proxy" in k.lower()]
-            self.send_json({
-                "sys_executable": sys.executable,
-                "cwd": os.getcwd(),
-                "proxy": {k: os.environ.get(k) for k in keys},
-                "total_keys": len(os.environ),
-            })
+        if path == "/api/r2-status":
+            self.send_json(api_r2_status({}))
+            return
+        if path == "/api/r2-auto":
+            self.send_json(api_r2_auto({}))
+            return
+        if path == "/download-encrypted":
+            gate = _pro_gate("export_encrypted")
+            if gate:
+                self.send_json(gate)
+                return
+            self.send_encrypted()
+            return
+        if path == "/api/pro-status":
+            self.send_json(api_pro_status())
+            return
+        if path == "/api/sources":
+            self.send_json(api_sources())
             return
         if path == "/api/sync-status":
             st = dict(_sync)
+            st["edition"] = _edition()
             # 距上次资料归档全量成功的天数（前端提示「该刷归档了」用）
             ts = _read_ts(AUTO_FULL_PATH)
             st["full_days"] = round((time.time() - ts) / 86400, 1) if ts else None
             self.send_json(st)
             return
-        if path == "/api/probe":
-            # 诊断：本进程能否正常调用 kdocs-cli（排查环境故障用）
-            self.send_json(probe_cli())
+        if path == "/api/edition":
+            # 运行环境标识（前端标签页标题动态定版用）：docker / windows
+            self.send_json({
+                "ok": True,
+                "edition": _edition(),
+                "label": _edition_label(),
+                "title": "盘仓 · 本地网盘链接管理（" + _edition_label() + "）",
+                "settings_title": "盘仓后台设置 · " + _edition_label(),
+            })
             return
         if path == "/api/login":
-            # 界面横幅上的「扫码登录」：本进程内直接拉起登录，成功后自动同步
-            started = start_login()
+            # 兼容旧接口：自定义上游源无需内置登录流程，由用户自行配置上游地址
             self.send_json({
-                "started": started,
-                "message": "已打开登录窗口，请扫码" if started else "当前有任务在跑，请稍候",
+                "started": False,
+                "message": "请在后台设置页（/settings.html）添加你自己的上游地址并启用",
             })
             return
         if path == "/api/sync":
-            # src=all|kingshan1|kingshan2|feishu1|recent，缺省 all（一键同步所有上游）
-            # force=1 表示用户明确要求跳过配额提示强行同步（第二次点击）
+            # src=all|recent|<sources.json 中任一源的 id>，缺省 all（一键同步全部启用源）
+            # 白名单动态生成：sources.json 里配了什么源，就允许传什么源 id
             qs = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
             src = (qs.get("src") or ["all"])[0]
-            if src not in ("all", "kingshan1", "kingshan2", "feishu1", "recent"):
-                src = "all"
+            if src not in ("all", "recent"):
+                _known_ids = {str(s.get("id") or "").strip() for s in load_sources()}
+                if src not in _known_ids:
+                    src = "all"
             force = (qs.get("force") or ["0"])[0] in ("1", "true")
             started = start_sync(src, force=force)
-            if started == "quota":
-                self.send_json({
-                    "started": False, "running": _sync["running"], "quota": True,
-                    "message": "今天已确认金山接口调用次数用尽（次日 08:00 恢复），"
-                               "同步大概率白跑，数据会沿用上次结果。确实要再试，请再点一次同步",
-                })
-                return
             self.send_json({
                 "started": started == "ok",
                 "running": _sync["running"],
                 "message": "已开始同步" if started == "ok" else "同步正在进行中，请稍候",
             })
             return
+        # /settings → 301 跳转到后台设置页 settings.html
+        if path == "/settings":
+            self.send_response(301)
+            self.send_header("Location", "/settings.html")
+            self.end_headers()
+            return
+        if not self.public_static_allowed(path):
+            self.send_error(404, "not found")
+            return
         super().do_GET()
 
     def do_HEAD(self):
-        if self.path.split("?")[0].rstrip("/") in ("/download", "/download.xlsx"):
+        path = self.path.split("?")[0].rstrip("/")
+        if path in ("/download", "/download.xlsx"):
             self.send_xlsx(body=False)
             return
-        if self.path.split("?")[0].rstrip("/") in ("/download-backup",
-                                                   "/download-backup.zip"):
+        if path in ("/download-backup", "/download-backup.zip"):
             self.send_backup(body=False)
+            return
+        if path.startswith("/covers/"):
+            self.send_cover(path[len("/covers/"):], body=False)
+            return
+        if not self.public_static_allowed(path):
+            self.send_error(404, "not found")
             return
         super().do_HEAD()
 
@@ -1421,7 +2409,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         /api/import-xlsx → 导入「下载 Excel」导出的完整清单，还原/合并进盘仓"""
         path = self.path.split("?")[0].rstrip("/")
         if path not in ("/api/classify", "/api/manual-add", "/api/tg",
-                        "/api/edit-record", "/api/import-xlsx", "/api/check-link"):
+                        "/api/edit-record", "/api/delete-record",
+                        "/api/import-xlsx", "/api/check-link",
+                        "/api/r2-backup", "/api/r2-restore", "/api/r2-auto",
+                        "/api/batch-import", "/api/export-encrypted",
+                        "/api/activate-pro", "/api/sources"):
             self.send_error(404, "not found")
             return
         try:
@@ -1438,14 +2430,30 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.send_json(api_tg(body))
         elif path == "/api/edit-record":
             self.send_json(api_edit_record(body))
+        elif path == "/api/delete-record":
+            self.send_json(api_delete_record(body))
         elif path == "/api/import-xlsx":
             self.send_json(api_import_xlsx(body))
         elif path == "/api/check-link":
             self.send_json(api_check_link(body))
+        elif path == "/api/r2-backup":
+            self.send_json(api_r2_backup(body))
+        elif path == "/api/r2-restore":
+            self.send_json(api_r2_restore(body))
+        elif path == "/api/r2-auto":
+            self.send_json(api_r2_auto(body))
+        elif path == "/api/batch-import":
+            self.send_json(api_batch_import(body))
+        elif path == "/api/export-encrypted":
+            self.send_json(api_export_encrypted(body))
+        elif path == "/api/activate-pro":
+            self.send_json(api_activate_pro(body))
+        elif path == "/api/sources":
+            self.send_json(api_sources(body))
         else:
             self.send_json(add_manual_record(body))
 
-    def send_cover(self, name):
+    def send_cover(self, name, body=True):
         """返回 data/covers/ 下的封面图。文件名做白名单校验，防路径穿越。"""
         # 只允许字母数字和 . _ - ，杜绝 ../ 之类的路径穿越
         if not name or not all(c.isalnum() or c in "._-" for c in name):
@@ -1462,7 +2470,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "public, max-age=86400")
         self.end_headers()
-        self.wfile.write(data)
+        if body:
+            self.wfile.write(data)
 
     def send_json(self, obj):
         try:
@@ -1475,6 +2484,28 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(data)
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def send_encrypted(self, body=True):
+        """Pro 专属：下载加密合集包（.pvenv），解密密码 PanVault_v3。"""
+        try:
+            data = build_encrypted_bundle()
+            stamp = _cst_now().strftime("%Y%m%d")
+            fname = f"PanVault-encrypted-{stamp}.pvenv"
+            cn = f"PanVault_加密合集包_{stamp}.pvenv"
+            quoted = quote(cn)
+            disp = f'attachment; filename="{fname}"; filename*=UTF-8\'\'{quoted}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", disp)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if body:
+                self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as e:
+            self.send_json({"ok": False, "message": "加密合集包生成失败：" + str(e)})
 
     def send_xlsx(self, body=True):
         path = os.path.join(DATA_DIR, "资源仓库_完整清单.xlsx")
@@ -1672,8 +2703,9 @@ def main():
         os.environ.get("AUTO_SYNC", "").strip().lower()
         in ("off", "0", "false", "no", "disabled"))
     if _auto_off:
-        print("自动同步：已关闭（AUTO_SYNC=off），数据更新请手动点「同步上游」或导入还原")
+        print("定时任务：已关闭（AUTO_SYNC=off），数据更新与云端备份请手动触发")
     else:
+        print("定时任务：东八区每天 03:00 自动同步上游、03:40 自动备份到云端（启动时不联网，绝不自动恢复）")
         threading.Thread(target=auto_loop, daemon=True).start()
 
     try:

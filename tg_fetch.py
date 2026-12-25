@@ -154,7 +154,7 @@ def msg_to_records(text, date_str, message=None):
             "s": s,
             "src": SRC,
         }
-        # 消息里带图片 → 下载为封面（命名与金山封面同一套 hash 规则）
+        # 消息里带图片 → 下载为封面（命名与本地封面同一套 hash 规则）
         if message is not None and getattr(message, "photo", None):
             cov = _save_cover(message, u)
             if cov:

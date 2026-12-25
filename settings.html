@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>盘仓后台设置 · Windows版</title>
+<script>
+/* 标签页标题按运行环境动态定版：优先后端 /api/edition，其次按端口推断 */
+(function(){
+  function apply(ed){
+    document.title = '盘仓后台设置 · ' + (ed === 'docker' ? 'Docker版' : 'Windows版');
+  }
+  if (location.port === '8765') apply('docker');
+  else if (location.port === '8766') apply('windows');
+  try{
+    fetch('/api/edition?t=' + Date.now(), {cache:'no-store'})
+      .then(r => r.json())
+      .then(j => { if (j && j.edition) apply(j.edition); })
+      .catch(()=>{});
+  }catch(e){}
+})();
+</script>
+<style>
+:root{--accent:#6366f1;--accent-d:#4f46e5;--txt:#0f172a;--sub:#64748b;--line:#e2e8f0;--bg:#f6f7fb}
+*{box-sizing:border-box}
+body{margin:0;font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;background:var(--bg);color:var(--txt)}
+.topbar{position:sticky;top:0;z-index:10;display:flex;align-items:center;justify-content:space-between;
+  gap:12px;padding:14px 22px;background:#fff;border-bottom:1px solid var(--line);box-shadow:0 1px 8px rgba(15,23,42,.05)}
+.topbar h1{margin:0;font-size:18px;white-space:nowrap;flex-shrink:0}
+.topbar .sub{font-size:12.5px;color:var(--sub)}
+.btn{display:inline-flex;align-items:center;gap:6px;padding:8px 14px;border-radius:10px;border:1px solid var(--line);
+  background:#fff;color:var(--txt);font-size:13px;cursor:pointer;text-decoration:none;transition:all .15s}
+.btn:hover{border-color:var(--accent);color:var(--accent-d)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.primary:hover{background:var(--accent-d);color:#fff}
+.btn:disabled{opacity:.6;cursor:not-allowed}
+.wrap{max-width:1240px;margin:26px auto;padding:0 16px;display:grid;
+  grid-template-columns:1fr 1fr;gap:18px;align-items:start}
+@media (max-width:920px){.wrap{grid-template-columns:1fr}.card-tut{order:2}}
+.card{background:#fff;border:1px solid var(--line);border-radius:16px;padding:22px 24px;box-shadow:0 4px 18px rgba(15,23,42,.06)}
+.card h2{margin:0 0 6px;font-size:17px}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:6px}
+.card-head h2{margin:0}
+.sch-tip{display:flex;align-items:flex-start;gap:8px;background:#eef2ff;border:1px solid #c7d2fe;
+  border-radius:12px;padding:11px 14px;font-size:12.5px;color:#4338ca;font-weight:600;line-height:1.6;margin-bottom:16px}
+.hint{font-size:12.5px;color:var(--sub);line-height:1.6;margin:0 0 16px}
+.hint code{background:#f1f5f9;padding:1px 5px;border-radius:4px;color:#4338ca}
+.src-empty{font-size:12.5px;color:#94a3b8;text-align:center;padding:12px;border:1px dashed #cbd5e1;border-radius:10px}
+.src-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:12px}
+.src-item-info{display:flex;flex-direction:column;min-width:0;gap:2px}
+.src-item-info b{font-size:13px;color:var(--txt)}
+.src-item-info span{font-size:12px;color:#475569;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.src-item-info small{font-size:11px;color:#94a3b8}
+.src-item-btns{display:flex;gap:6px;flex:none}
+.src-item-btns .btn{padding:5px 10px;font-size:12px}
+.src-list{display:flex;flex-direction:column;gap:8px;margin-bottom:14px}
+.src-form{display:flex;flex-direction:column;gap:10px;border-top:1px solid var(--line);padding-top:14px}
+.src-form label{display:flex;flex-direction:column;gap:5px;font-size:12.5px;color:#334155;font-weight:600}
+.src-form input,.src-form select,.src-form textarea{width:100%;box-sizing:border-box;padding:9px 11px;
+  border:1px solid #cbd5e1;border-radius:9px;font-size:13px;outline:none;font-family:inherit}
+.src-form textarea{resize:vertical;line-height:1.6}
+.src-form input:focus,.src-form select:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(99,102,241,.14)}
+.src-actions{display:flex;gap:8px}
+.src-msg{font-size:12.5px;min-height:18px;margin-top:8px;color:var(--sub)}
+.src-msg.ok{color:#15803d}.src-msg.err{color:#c0392b}
+.card-tut .tut{font-size:12.5px;color:#334155;line-height:1.75}
+.card-tut .tut p{margin:6px 0}
+.card-tut .tut h4{margin:14px 0 4px;font-size:13px;color:#0f172a}
+.card-tut .tut pre{background:#0f172a;color:#e2e8f0;border-radius:8px;padding:10px 12px;
+  font-size:12px;overflow:auto;line-height:1.5}
+.card-tut .tut code{background:#e2e8f0;padding:1px 5px;border-radius:4px;color:#4338ca;font-size:12px}
+.card-tut .tut-note{margin-top:10px;color:#64748b;font-size:12px;border-top:1px dashed #e2e8f0;padding-top:10px}
+.builtin-note{border:1px dashed #a5b4fc;background:#eef2ff;color:#4338ca;border-radius:10px;
+  padding:10px 12px;font-size:12.5px;line-height:1.6}
+.up-urls{margin:8px 0;padding:8px 10px;background:#fff;border:1px solid #c7d2fe;border-radius:8px}
+.up-urls ul{margin:6px 0 0;padding-left:18px}
+.up-urls li{margin:3px 0;word-break:break-all}
+.up-urls a{color:#2563eb;text-decoration:none}
+.up-urls a:hover{text-decoration:underline}
+.up-copy{margin-top:6px;padding:4px 12px;font-size:12px;border:1px solid #c7d2fe;
+  border-radius:8px;background:#eef2ff;color:#4338ca;cursor:pointer}
+.up-copy:hover{background:#e0e7ff}
+.sheets-hint{font-size:12px;color:#64748b;line-height:1.65;font-weight:400}
+.sheets-hint code{background:#e2e8f0;padding:1px 4px;border-radius:4px;color:#4338ca;font-size:11.5px}
+.sheets-count{font-size:12px;color:#047857;font-weight:700;min-height:16px}
+</style>
+</head>
+<body>
+<div class="topbar">
+  <div>
+    <h1>⚙️ 盘仓 · 后台设置</h1>
+    <div class="sub">自定义上游源管理 · 配置保存在服务端 data/sources.json（不入库、不进镜像）</div>
+  </div>
+  <a class="btn primary" href="/">返回前台</a>
+</div>
+
+<div class="wrap">
+  <!-- 左栏：通用源使用教程 -->
+  <div class="card card-tut">
+    <h2>📖 通用源使用教程</h2>
+    <p class="hint">三种解析格式怎么填才能用。<b>通用源 = 一个公开网址 + 一种解析格式</b>，添加并启用后即可同步。</p>
+    <div class="tut">
+      <p><b>通用流程（4 步，任何源都一样）：</b></p>
+      <p>① 拿到别人分享的<b>公开链接</b>（网页 / JSON 接口 / RSS / 金山多维表格）；<br>
+      ② 右侧表单：粘贴网址 → 选解析格式 →（表格源）填分表配置或留空自动发现 → 保存；<br>
+      ③ 回主页点「一键同步全部」，或在「更多」菜单里单点该源；<br>
+      ④ 首次同步若提示授权，按弹窗登录<b>自己的账号</b>（需对该文档有阅读权限）→ 完成，数据自动入库。</p>
+      <h4>① 通用 JSON 列表（json_list）· 最推荐</h4>
+      <p>网址直接返回一个 JSON 数组（或含 <code>data</code>/<code>list</code>/<code>items</code>/<code>records</code>/<code>links</code> 数组的对象），每项支持字段（别名自动识别）：</p>
+      <pre>[
+  { "title": "某资源合集",   // 或 name
+    "url":   "https://pan.baidu.com/s/1xxxx?pwd=ab12",
+    "pwd":   "ab12",         // 可省，提取码写在 url ?pwd= 里也能识别
+    "tags":  "教程;AI",       // 或 category
+    "board": "影视",          // 板块/分类，省略时归入源名称板块
+    "date":  "2026-12-20",   // 可省
+    "desc":  "一句话简介" }   // 可省
+]</pre>
+      <h4>② 网页链接提取（link_extract）</h4>
+      <p>填任意公开网页地址（资源分享帖、博客文章都行）。系统抓取页面后自动提取所有<b>网盘域名链接</b>（夸克 / 百度 / 阿里 / 迅雷 / 蓝奏 / 123 / 微云 / 115 等），并抓链接旁 60 字内的「提取码 / 访问码 / 密码」。非网盘链接自动忽略。</p>
+      <h4>③ RSS 订阅（rss）</h4>
+      <p>填 RSS / Atom 订阅地址。每条 item：<code>title</code>=资源名、<code>link</code>=网盘链接、<code>description</code>=简介（自动去 HTML 标签）、<code>pubDate</code>=更新日期。</p>
+      <h4>④ 在线表格链接（kdocs_doc）· 金山多维表格</h4>
+      <p>填金山多维表格的共享链接（<code>https://kdocs.cn/l/xxxx</code>）。「分表配置」每行一条 <code>分表ID|名称</code>（如 <code>1|知识技能</code>）；<b>留空则同步时自动发现全部分表</b>（多花 1 次读取）。表格里的「名称/链接/网盘/标签/提取码」列自动映射成资源卡。注意：这类源走 kdocs-cli 授权通道，与其它表格源共用同一账号的接口配额。</p>
+      <p><b>批量添加技巧</b>：一个链接下往往有多个分表（分支），不用一个个建源——在同一个源的「分表配置」里每行写一条（<code>1|知识技能</code>、<code>7|赚钱相关</code>…），保存后就<b>批量抓取全部</b>——比如一个共享链接下挂了十几个分表，一个源就能管住它的全部分支。</p>
+      <p class="tut-note">提示：分表配置支持随时增删行，保存后下次同步按新配置抓取；只想抓部分分表，就只写需要的那些行。</p>
+    </div>
+  </div>
+
+  <!-- 右栏：源管理 -->
+  <div class="card">
+    <div class="sch-tip">⏰ 自动同步策略：仅在东八区（北京时间）每天凌晨 03:00 自动执行一次，重启或刷新页面不会额外触发同步</div>
+    <div class="card-head">
+      <h2>自定义上游源</h2>
+      <button type="button" class="btn primary" id="btnAddSrc">➕ 添加源（填网址）</button>
+    </div>
+    <p class="hint">点上方「➕ 添加源」，在下方表单填写源名称、抓取网址并选择解析格式，保存即生效（配置保存在服务端 <code>data/sources.json</code>）。</p>
+    <div id="srcList" class="src-list"></div>
+    <div class="src-form">
+      <input type="hidden" id="srcId">
+      <label>源名称<input id="srcName" type="text" placeholder="例如：我的资源源 1" maxlength="60"></label>
+      <label id="rowUrl">抓取网址（URL）<input id="srcUrl" type="text" placeholder="填写公开 JSON / RSS / 网页共享链接"></label>
+      <label id="rowFormat">解析格式
+        <select id="srcFormat">
+          <option value="json_list">通用 JSON 列表</option>
+          <option value="link_extract">网页链接提取</option>
+          <option value="rss">RSS 订阅</option>
+          <option value="kdocs_doc">在线表格链接（金山多维表格）</option>
+        </select>
+      </label>
+      <label id="rowSheets" style="display:none">分表配置（每行一条：分表ID|名称）
+        <textarea id="srcSheets" rows="4" placeholder="1|知识技能&#10;7|赚钱相关"></textarea>
+        <span class="sheets-hint">💡 <b>批量添加</b>：同一个链接（多维表格 / 知识库文档）下的多个分表（分支）可一次全部添加——每行填一条 <code>分表ID|名称</code>，同步时逐表抓取、统一入库。<b>留空则更省事</b>：同步时自动发现该链接下的全部分表（每次同步多消耗 1 次读取）。</span>
+        <span id="sheetsCount" class="sheets-count"></span>
+      </label>
+      <div id="builtinNote" class="builtin-note" style="display:none"></div>
+      <div class="src-actions">
+        <button type="button" class="btn primary" id="srcSave">保存源</button>
+        <button type="button" class="btn" id="srcReset">清空表单</button>
+      </div>
+    </div>
+    <div id="srcMsg" class="src-msg"></div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
+  ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let SOURCES = [];
+const SRC_FMT_LABEL = {json_list:'通用 JSON 列表', link_extract:'网页链接提取', rss:'RSS 订阅', kdocs_doc:'在线表格链接'};
+/* 内置结构化源（无 URL、走分表/板块/多维表格配置）的类型标签 */
+const SRC_TYPE_LABEL = {kdocs_archive:'内置表格归档源', kdocs_links:'内置链接汇总源', lark_base:'内置多维表格源'};
+/* 源的副标题：有 URL 显示 URL；内置源显示真实配置摘要 */
+function srcDesc(s){
+  if (s.url && s.format === 'kdocs_doc'){
+    const n = Array.isArray(s.sheets) ? s.sheets.length : 0;
+    return s.url + (n ? ' · ' + n + ' 个分表' : ' · 分表自动发现');
+  }
+  if (s.url) return s.url;
+  const label = SRC_TYPE_LABEL[s.type] || '内置结构化源';
+  if (s.type === 'kdocs_archive'){
+    const n = Array.isArray(s.sheets) ? s.sheets.length : 0;
+    const r = s.recent ? (Array.isArray(s.recent) ? s.recent.length : 1) : 0;
+    return label + ' · ' + n + ' 个分表' + (r ? ' + 最近更新 ' + r + ' 个入口' : '');
+  }
+  if (s.type === 'kdocs_links'){
+    const l = Array.isArray(s.links) ? s.links.length : 0;
+    const b = (s.board_map && typeof s.board_map === 'object') ? Object.keys(s.board_map).length : 0;
+    return label + ' · ' + l + ' 个子表' + (b ? ' + ' + b + ' 组板块映射' : '');
+  }
+  if (s.type === 'lark_base'){
+    return label + ' · 单次分页 ' + (s.page_size || 2000) + ' 条 × 最多 ' + (s.max_pages || 20) + ' 页';
+  }
+  return label;
+}
+
+function srcMsg(t, kind){
+  const el = $('srcMsg');
+  if (el){ el.textContent = t || ''; el.className = 'src-msg ' + (kind || ''); }
+}
+function renderSources(){
+  const box = $('srcList');
+  if (!SOURCES.length){
+    box.innerHTML = '<div class="src-empty">尚未配置任何上游源 · 请填写下方表单新增</div>';
+    return;
+  }
+  box.innerHTML = SOURCES.map(s =>
+    '<div class="src-item"><div class="src-item-info">' +
+      '<b>' + esc(s.name || '自定义上游源') + '</b>' +
+      '<span>' + esc(srcDesc(s)) + '</span>' +
+      '<small>' + esc(s.url ? (SRC_FMT_LABEL[s.format] || s.format || 'json_list')
+                            : (SRC_TYPE_LABEL[s.type] || '内置源')) +
+        ' · ' + (s.enabled ? '已启用' : '未启用') + '</small>' +
+    '</div><div class="src-item-btns">' +
+      '<button type="button" class="btn" data-src-edit="' + esc(s.id || '') + '">编辑</button>' +
+      '<button type="button" class="btn" data-src-del="' + esc(s.id || '') + '">删除</button>' +
+    '</div></div>').join('');
+}
+async function loadSources(){
+  try{
+    const r = await fetch('/api/sources?t=' + Date.now(), {cache:'no-store'});
+    const j = await r.json();
+    SOURCES = Array.isArray(j.sources) ? j.sources : [];
+  }catch(e){ SOURCES = []; }
+  renderSources();
+}
+function postSources(body){
+  return fetch('/api/sources', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify(body)
+  }).then(r => r.json());
+}
+function resetSrcForm(){
+  $('srcId').value = ''; $('srcName').value = '';
+  $('srcUrl').value = ''; $('srcFormat').value = 'json_list';
+  $('srcSheets').value = '';
+  $('rowUrl').style.display = ''; $('rowFormat').style.display = '';
+  $('builtinNote').style.display = 'none';
+  syncFormatRows();
+}
+/* 内置结构化源判定：有 type、无 url（表格归档/链接汇总/多维表格） */
+const BUILTIN_TYPES = ['kdocs_archive', 'kdocs_links', 'lark_base'];
+const isBuiltin = s => !!s && !s.url && !!s.type && BUILTIN_TYPES.includes(s.type);
+/* 内置源的真实上游网址（由结构化配置推导，只读展示） */
+function builtinUrls(s){
+  const out = [];
+  if (!s) return out;
+  if (s.type === 'kdocs_archive'){
+    if (s.archive_link_id) out.push({label:'资源归档表', url:'https://kdocs.cn/l/' + s.archive_link_id});
+    const rec = s.recent || {};
+    const rl = rec.link_id || (Array.isArray(rec) && rec[0] && rec[0].link_id);
+    if (rl) out.push({label:'最近更新表', url:'https://kdocs.cn/l/' + rl});
+  } else if (s.type === 'kdocs_links'){
+    (Array.isArray(s.links) ? s.links : []).forEach(l => {
+      if (Array.isArray(l) && l[1]) out.push({label: l[0] || '子表', url:'https://kdocs.cn/l/' + l[1]});
+    });
+  } else if (s.type === 'lark_base'){
+    if (s.base_token) out.push({label:'飞书多维表格',
+      url:'https://www.feishu.cn/base/' + s.base_token + (s.table_id ? '?table=' + s.table_id : '')});
+  }
+  return out;
+}
+/* 在线表格源（kdocs_doc）：分表行 ⇄ [[id,name]] */
+function syncFormatRows(){
+  $('rowSheets').style.display = $('srcFormat').value === 'kdocs_doc' ? '' : 'none';
+  updSheetsCount();
+}
+/* 分表实时计数：让「批量添加」一眼可见 */
+function updSheetsCount(){
+  const n = parseSheetsText($('srcSheets').value).length;
+  $('sheetsCount').textContent = n ? ('✅ 已配置 ' + n + ' 个分表，保存后同步时将批量抓取') : '';
+}
+$('srcFormat').addEventListener('change', syncFormatRows);
+function parseSheetsText(t){
+  const out = [];
+  for (const line of String(t || '').split(/\n+/)){
+    const s = line.trim();
+    if (!s) continue;
+    const m = s.match(/^(\d+)\s*[|,，:：\s]\s*(.+)$/);
+    if (m) out.push([parseInt(m[1], 10), m[2].trim()]);
+  }
+  return out;
+}
+function sheetsToText(sh){
+  return (Array.isArray(sh) ? sh : [])
+    .map(x => Array.isArray(x) ? (x[0] + '|' + x[1]) : '').filter(Boolean).join('\n');
+}
+$('srcReset').addEventListener('click', () => { resetSrcForm(); srcMsg(''); });
+/* 「➕ 添加源」：清空表单进入新增模式，光标直达源名称 */
+$('btnAddSrc').addEventListener('click', () => {
+  resetSrcForm();
+  $('srcId').value = '';
+  srcMsg('✏️ 新增模式：填写源名称、抓取网址，选好解析格式后点「保存源」即新增');
+  $('srcName').focus();
+  $('srcName').scrollIntoView({behavior:'smooth', block:'center'});
+});
+$('srcList').addEventListener('click', async e => {
+  const ed = e.target.closest('[data-src-edit]');
+  if (ed){
+    const s = SOURCES.find(x => x.id === ed.getAttribute('data-src-edit'));
+    if (s){
+      $('srcId').value = s.id || ''; $('srcName').value = s.name || '';
+      const bi = isBuiltin(s);
+      $('rowUrl').style.display = bi ? 'none' : '';
+      $('rowFormat').style.display = bi ? 'none' : '';
+      const note = $('builtinNote');
+      note.style.display = bi ? '' : 'none';
+      if (bi){
+        const urls = builtinUrls(s);
+        const urlHtml = urls.length
+          ? '<div class="up-urls"><b>上游网址</b>（别人分享的公开链接，点击可打开）：<ul>' +
+            urls.map(u => '<li><b>' + esc(u.label) + '</b>：<a href="' + esc(u.url) +
+              '" target="_blank" rel="noopener">' + esc(u.url) + '</a></li>').join('') +
+            '</ul><button type="button" class="up-copy" id="upCopy">复制全部网址</button></div>'
+          : '';
+        note.innerHTML = '📘 这是按表格结构配置的源（' + esc(srcDesc(s)) +
+          '），抓取参数存在服务端 data/sources.json，所以没有网址输入框。<br>' +
+          urlHtml +
+          '① 改名称：直接改上方「源名称」后点保存即可；' +
+          '② 调整抓取范围（分表/映射/多维表格）：用文本编辑器打开 <code>data/sources.json</code> 修改对应字段；' +
+          '③ 其他用户部署时没有这类预置源，用左侧教程的通用格式接自己的公开网址即可。';
+        const cp = $('upCopy');
+        if (cp) cp.addEventListener('click', () => {
+          const text = builtinUrls(s).map(u => u.label + ': ' + u.url).join('\n');
+          navigator.clipboard.writeText(text)
+            .then(() => srcMsg('网址已复制到剪贴板', 'ok'))
+            .catch(() => srcMsg('复制失败，请手动选择复制', 'err'));
+        });
+      }
+      $('srcUrl').value = s.url || ''; $('srcFormat').value = s.format || 'json_list';
+      $('srcSheets').value = s.format === 'kdocs_doc' ? sheetsToText(s.sheets) : '';
+      syncFormatRows();
+      $('srcName').focus();
+      srcMsg('正在编辑：' + (s.name || '自定义上游源') + (bi ? '（内置源：仅可改名称）' : ''));
+    }
+    return;
+  }
+  const dl = e.target.closest('[data-src-del]');
+  if (dl){
+    const delSrc = SOURCES.find(x => x.id === dl.getAttribute('data-src-del'));
+    if (isBuiltin(delSrc) &&
+        !confirm('「' + (delSrc.name || delSrc.id) + '」是内置结构化源，删除会连同分表/映射等抓取配置一并移除，恢复需要手工重建。确定要删除吗？')){
+      return;
+    }
+    const j = await postSources({action:'delete', id:dl.getAttribute('data-src-del')});
+    if (j.ok){ SOURCES = j.sources || []; renderSources(); resetSrcForm(); srcMsg('已删除该源', 'ok'); }
+    else srcMsg(j.message || '删除失败', 'err');
+  }
+});
+$('srcSave').addEventListener('click', async () => {
+  const name = $('srcName').value.trim();
+  if (!name){ srcMsg('请填写源名称', 'err'); return; }
+  const editId = $('srcId').value;
+  const editing = SOURCES.find(x => x.id === editId);
+  /* 内置结构化源：只改名称（抓取参数在服务端原样保留，绝不覆盖） */
+  if (editing && isBuiltin(editing)){
+    const j = await postSources({
+      action:'save',
+      source:{id:editId, name, enabled: editing.enabled !== false}
+    });
+    if (!j.ok){ srcMsg(j.message || '保存失败', 'err'); return; }
+    SOURCES = j.sources || []; renderSources(); resetSrcForm();
+    srcMsg('已保存（内置源仅更新名称，抓取配置未动）', 'ok');
+    return;
+  }
+  const url = $('srcUrl').value.trim();
+  const format = $('srcFormat').value;
+  if (!url){ srcMsg('请填写抓取网址', 'err'); return; }
+  if (!/^https?:\/\//i.test(url)){ srcMsg('抓取网址需以 http:// 或 https:// 开头', 'err'); return; }
+  const srcObj = {id:editId, name, url, format, enabled:true};
+  if (format === 'kdocs_doc'){
+    const sheets = parseSheetsText($('srcSheets').value);
+    if (sheets.length) srcObj.sheets = sheets;   /* 留空 = 同步时自动发现全部分表 */
+  }
+  const j = await postSources({action:'save', source:srcObj});
+  if (!j.ok){ srcMsg(j.message || '保存失败', 'err'); return; }
+  SOURCES = j.sources || []; renderSources(); resetSrcForm();
+  srcMsg('已保存，回前台点「同步上游源」即可开始同步', 'ok');
+});
+loadSources();
+</script>
+</body>
+</html>

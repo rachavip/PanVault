@@ -3,111 +3,452 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>盘仓 · 本地查询系统</title>
+<title>盘仓 · 本地网盘链接管理（Windows版）</title>
+<script>
+/* 标签页标题按运行环境动态定版：优先后端 /api/sync-status 返回的 edition，
+   其次按访问端口推断（8765=Docker版，8766=Windows版），确保任何部署方式都显示准确 */
+(function(){
+  function apply(ed){
+    document.title = '盘仓 · 本地网盘链接管理（' + (ed === 'docker' ? 'Docker版' : 'Windows版') + '）';
+  }
+  if (location.port === '8765') apply('docker');
+  else if (location.port === '8766') apply('windows');
+  try{
+    fetch('/api/sync-status?t=' + Date.now(), {cache:'no-store'})
+      .then(r => r.json())
+      .then(s => { if (s && s.edition) apply(s.edition); })
+      .catch(()=>{});
+  }catch(e){}
+})();
+</script>
+<link rel="icon" type="image/png" sizes="64x64" href="favicon.png?v=4">
+<link rel="apple-touch-icon" href="logo.png">
 <style>
 :root{
-  --bg:#f5f6fa; --card:#fff; --line:#e3e6ef; --txt:#111827; --sub:#4b5563;
-  --brand:#3557d6; --brand-soft:#eef2ff; --tag:#f1f3f9;
-  --quark:#2d6a34; --quark-bg:#eaf6ec;
-  --baidu:#c25a00; --baidu-bg:#fff3e8;
-  --xunlei:#1858a8; --xunlei-bg:#eaf1fb;
+  --bg:#f5f6fa; --card:#fff; --line:#e2e8f0; --txt:#111827; --sub:#64748b;
+  /* 现代科技紫：全站唯一主强调色，仅用于「一键同步全部」和列表「打开」主按钮 */
+  --brand:#6366F1; --brand-hover:#4F46E5; --brand-soft:#eef2ff; --tag:#f1f5f9;
+  /* 网盘徽章：低饱和莫兰迪色系（浅底 + 深字 + 同色系细边框），文字对比度 ≥ 7.5:1 */
+  --quark:#34523b; --quark-bg:#eef4ef; --quark-line:#c5d8c9;
+  --baidu:#6b4723; --baidu-bg:#faf4ed; --baidu-line:#e3d0bc;
+  --xunlei:#314b70; --xunlei-bg:#edf2f9; --xunlei-line:#c6d5e8;
   --ok:#1f9d55; --warn:#c98a00;
-  /* 「最近更新」归属金山1，配色与金山1按钮完全一致（实心蓝白字），避免与金山2的橙色撞色 */
-  --new:#3557d6; --new-soft:#3557d6; --new-line:#3557d6; --new-deep:#ffffff;
+  /* 来源状态微点：自定义上游源按蓝/绿/琥珀区分；手动与电报用于行首细竖条 */
+  --src-u1:#3b82f6; --src-u2:#10b981; --src-u3:#f59e0b; --src-u4:#8b5cf6;
+  --src-man:#8b5cf6; --src-tg:#06b6d4;
+  /* 「最近更新」低饱和浅蓝底 + 深蓝字 */
+  --new:#3b82f6; --new-soft:#eff6ff; --new-line:#dbeafe; --new-deep:#1d4ed8;
+  /* 全站统一 Win11 液态毛玻璃（Glassmorphism）材质变量 */
+  --glass-bg:rgba(255,255,255,.72);
+  --glass-bg-hover:rgba(255,255,255,.95);
+  --glass-border:rgba(255,255,255,.85);
+  --glass-shade:rgba(148,163,184,.22);
+  --glass-shadow:inset 0 1px 0 rgba(255,255,255,.9), 0 0 0 1px var(--glass-shade), 0 2px 6px rgba(15,23,42,.04);
+  --glass-hover-shadow:0 4px 14px rgba(99,102,241,.16), inset 0 1px 0 #fff;
+  --glass-active-bg:linear-gradient(135deg,rgba(99,102,241,.92),rgba(79,70,229,.96));
+  --glass-active-shadow:0 4px 15px rgba(99,102,241,.35), inset 0 1px 0 rgba(255,255,255,.55);
 }
 *{box-sizing:border-box}
 html,body{margin:0;padding:0}
 body{
-  background:var(--bg);color:var(--txt);
+  background:radial-gradient(900px 520px at 12% -8%,rgba(99,102,241,.10),transparent 60%),
+             radial-gradient(760px 480px at 92% 4%,rgba(56,189,248,.08),transparent 58%),
+             var(--bg);color:var(--txt);
   /* 字号 14→15，字重 400→450，字体栈优先用各系统渲染最清晰的中文字体 */
   font:15px/1.65 "HarmonyOS Sans SC","PingFang SC","Microsoft YaHei",
        "Source Han Sans SC","Noto Sans CJK SC",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
   font-weight:450;
 }
-/* ---------- 顶部 ---------- */
+/* ---------- Win11 左侧常驻侧边栏 + 右侧主区 ---------- */
+body{display:flex;align-items:stretch;min-height:100vh}
+.sidebar{
+  width:230px;height:100vh;position:sticky;top:0;flex:none;
+  display:flex;flex-direction:column;
+  background:linear-gradient(180deg,rgba(241,245,252,.92),rgba(248,250,252,.86) 46%,rgba(238,242,249,.92));
+  backdrop-filter:blur(18px);
+  border-right:1px solid rgba(255,255,255,.85);z-index:40;
+}
+.sb-head{padding:18px 14px 12px;flex:none}
+.sb-brand{display:flex;align-items:center;gap:11px}
+/* 左上角 Logo：无白色外框 / 无内边距 / 无边框，图标本体饱满显示 */
+.sb-brand img.logo-img{
+  width:64px;height:64px;border-radius:14px;flex:none;
+  object-fit:contain;background:transparent;
+  padding:0;border:0;box-shadow:none;
+}
+.sb-brand-txt{display:flex;flex-direction:column;justify-content:center;min-width:0;gap:2px}
+.sb-brand-t1{display:flex;align-items:center;gap:7px;line-height:1.25;white-space:nowrap;flex-wrap:nowrap;flex-shrink:0}
+.sb-brand h1{font-family:"KaiTi","STKaiti","楷体","华文楷体",serif !important;font-size:23px !important;margin:0;font-weight:700 !important;letter-spacing:1px;line-height:1.25;color:var(--txt);white-space:nowrap !important;flex-shrink:0 !important;display:inline-flex !important;align-items:center}
+.sb-brand .ver-tag{padding:1px 7px;font-size:10.5px;color:var(--brand);background:var(--brand-soft);
+  border-color:#c7d2fe;border-radius:5px;letter-spacing:.2px}
+.sb-sub{font-size:12.5px;color:#475569;font-weight:600;line-height:1.35;white-space:nowrap;
+  font-family:"Microsoft YaHei","SimHei",sans-serif;margin-top:6px}
+#statTop{
+  display:block;margin-top:10px;padding:6px 10px;border-radius:8px;
+  background:var(--glass-bg);border:1px solid var(--glass-border);
+  backdrop-filter:blur(12px);box-shadow:var(--glass-shadow);
+  color:var(--sub);font-size:11.5px;line-height:1.55;font-weight:500;
+}
+#statTop b{color:var(--txt);font-weight:700}
+.sb-stat{margin-top:10px;color:var(--sub);font-size:12px;line-height:1.65}
+.sb-stat b{color:var(--txt);font-weight:700}
+.sb-actions{padding:2px 14px 14px;display:flex;flex-direction:column;gap:8px;flex:none;
+  border-bottom:1px solid #f1f5f9}
+.sb-actions .btn{width:100%;justify-content:center;padding:9px 12px}
+.sb-nav-title{padding:0 16px;margin:12px 0 8px !important;font-size:18px !important;font-weight:700 !important;color:#0f172a !important;
+  letter-spacing:.5px;flex:none;display:block;text-align:center !important;width:100%;
+  font-family:"Microsoft YaHei","PingFang SC","SimHei",sans-serif !important}
+.sb-nav{flex:1;min-height:0;overflow-y:auto;padding:0 10px 12px}
+.sb-nav::-webkit-scrollbar{width:6px}
+.sb-nav::-webkit-scrollbar-thumb{background:#e2e8f0;border-radius:4px}
+.sb-cloud{flex:none;border-top:1px solid rgba(255,255,255,.85);padding:12px 14px 14px;
+  background:linear-gradient(180deg,rgba(255,255,255,.62),rgba(241,245,251,.68));
+  backdrop-filter:blur(14px)}
+.sb-cloud-title{font-size:18px !important;font-weight:700 !important;color:#0f172a !important;letter-spacing:.5px;margin:12px 0 8px !important;
+  text-align:center !important;width:100%;font-family:"Microsoft YaHei","PingFang SC","SimHei",sans-serif !important}
+/* 全局现代黑体：外圈与主内容区统一无衬线，仅「盘仓」品牌名保留楷书点睛 */
+.panel .btn,.panel select,.panel input[type=search],.view-switch button,.gh-link{font-size:13.5px !important;font-weight:600 !important}
+.sb-cloud .action-group.cloud{padding:0;border:none;background:transparent;display:block}
+.sb-cloud .cloud-buttons{flex-direction:column;align-items:stretch;gap:6px}
+.sb-cloud .cloud-buttons .btn{width:100%;justify-content:center;padding:7px 10px;font-size:12.5px}
+.sb-cloud .cloud-dest{margin-top:8px;text-align:left;font-size:11px}
+.sb-cloud .cloud-dest .dest-path,.sb-cloud .cloud-dest .last-backup{white-space:normal;word-break:break-all}
+/* 「备份到云端」：温和琥珀/暖橙微渐变玻璃，辨识度高但不刺眼；「从云端恢复」保持冷白玻璃 */
+.sb-cloud #btnR2Backup.btn{
+  background:linear-gradient(135deg,rgba(255,247,237,.92),rgba(254,243,199,.86));
+  border:1px solid rgba(245,158,11,.48);color:#b45309;font-weight:650;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.95),0 2px 8px rgba(245,158,11,.14);
+  backdrop-filter:blur(12px);
+}
+.sb-cloud #btnR2Backup.btn:hover{
+  background:linear-gradient(135deg,rgba(255,251,235,.98),rgba(254,240,199,.96));
+  border-color:rgba(245,158,11,.78);color:#92400e;
+  box-shadow:0 4px 14px rgba(245,158,11,.24),inset 0 1px 0 #fff;
+  transform:translateY(-1px);
+}
+/* 未配置云端时的开源用户引导 */
+.cloud-guide{margin-top:8px;padding:8px 9px;border-radius:9px;
+  background:rgba(255,255,255,.72);border:1px solid rgba(255,255,255,.85);
+  box-shadow:var(--glass-shadow);backdrop-filter:blur(12px);
+  font-size:11px;line-height:1.55;color:#475569;font-weight:550}
+.cloud-guide .guide-btn{margin-top:6px;padding:3px 9px;font-size:11px;font-weight:600;color:var(--brand);border-radius:6px}
+.cloud-guide .guide-btn:hover{color:#fff;background:var(--glass-active-bg);border-color:rgba(255,255,255,.45)}
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+/* 顶部精简吸顶工具栏（单行紧凑） */
+/* 顶部按钮组：display:contents 让组内按钮成为顶栏 flex 的直接子项，参与整行均分 */
 .top{
-  background:#fff;border-bottom:1px solid var(--line);
-  padding:18px 24px;display:flex;align-items:center;gap:14px;flex-wrap:wrap;
+  display:contents;
 }
-.brand{display:flex;align-items:center;gap:12px}
-.brand h1{font-size:19px;margin:0;font-weight:700;letter-spacing:.3px}
-.top .stat{color:var(--sub);font-size:13.5px}
-.top .stat b{color:var(--txt);font-weight:700;font-size:14px}
-.top .right{margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
+/* 全站统一 Win11 液态毛玻璃按钮体系 */
 .btn{
-  font:inherit;font-size:14px;font-weight:550;padding:8px 16px;border-radius:8px;
-  border:1px solid var(--line);background:#fff;color:var(--txt);cursor:pointer;
+  font:inherit;font-size:13.5px;font-weight:550;padding:7px 13px;border-radius:8px;
+  border:1px solid var(--glass-border);background:var(--glass-bg);color:#334155;cursor:pointer;
   text-decoration:none;display:inline-flex;align-items:center;gap:6px;
-  flex:none;white-space:nowrap;
+  flex:none;white-space:nowrap;line-height:1.5;backdrop-filter:blur(12px);
+  box-shadow:var(--glass-shadow);
+  transition:background .18s,border-color .18s,box-shadow .18s,color .18s,transform .18s;
 }
-.btn:hover{border-color:var(--brand);color:var(--brand)}
-.btn.primary{background:var(--brand);border-color:var(--brand);color:#fff}
-.btn.primary:hover{background:#2843ad;color:#fff}
-/* 多上游源按钮配色：金山1=蓝 / 飞书1=绿 / 金山2=橙，与列表行底色一一对应 */
-.btn.ks1{background:var(--brand);border-color:var(--brand);color:#fff}
-.btn.ks1:hover{background:#2843ad;color:#fff}
-.btn.fs1{background:#0e9f6e;border-color:#0e9f6e;color:#fff}
-.btn.fs1:hover{background:#0c8a5f;color:#fff}
-.btn.ks2{background:#d97706;border-color:#d97706;color:#fff}
-.btn.ks2:hover{background:#b96205;color:#fff}
-/* 版本徽标（学 DockerBuddy：标题旁，等宽字体，蓝底圆角） */
+.btn:hover{
+  background:var(--glass-bg-hover);border-color:rgba(99,102,241,.45);
+  box-shadow:var(--glass-hover-shadow);color:#0f172a;transform:translateY(-1px);
+}
+.btn:active{transform:translateY(0)}
+.btn:disabled{opacity:.6;cursor:not-allowed;transform:none}
+/* 统一 15px Lucide 风格线性图标：离线内联 SVG，currentColor 随按钮文字变化 */
+.ico{width:15px;height:15px;flex:none;stroke:currentColor;stroke-width:1.9;fill:none;
+  stroke-linecap:round;stroke-linejoin:round;vertical-align:-2px}
+/* 激活态：液态紫蓝渐变玻璃（主操作默认高亮） */
+.btn.primary,.btn.manual,.btn.glass-on,#btnManual.btn.manual{
+  background:var(--glass-active-bg);border-color:rgba(255,255,255,.45);color:#fff;
+  box-shadow:var(--glass-active-shadow);backdrop-filter:blur(12px);
+}
+.btn.primary:hover,.btn.manual:hover,.btn.glass-on:hover,#btnManual.btn.manual:hover{
+  background:linear-gradient(135deg,rgba(99,102,241,1),rgba(79,70,229,1));
+  border-color:rgba(255,255,255,.7);color:#fff;
+  box-shadow:0 6px 20px rgba(99,102,241,.42),inset 0 1px 0 rgba(255,255,255,.65);
+  transform:translateY(-1px);
+}
+/* 多上游源按钮：统一冷白玻璃，文字左侧 7px 彩色状态微点做源区分 */
+.btn.u1,.btn.u2,.btn.u3,.btn.u4{background:var(--glass-bg);border-color:var(--glass-border);color:#334155}
+.btn.u1:hover,.btn.u2:hover,.btn.u3:hover,.btn.u4:hover{background:var(--glass-bg-hover);border-color:rgba(99,102,241,.45);color:#0f172a}
+.btn.u1::before,.btn.u2::before,.btn.u3::before,.btn.u4::before{
+  content:"";width:7px;height:7px;border-radius:50%;flex:none;display:inline-block;
+}
+.btn.u1::before{background:var(--src-u1)}
+.btn.u2::before{background:var(--src-u2)}
+.btn.u3::before{background:var(--src-u3)}
+.btn.u4::before{background:var(--src-u4)}
+/* 主同步按钮「同步上游源」科技紫实心；「一键同步全部」冷白玻璃描边 */
+#btnSyncUpstream.btn.u1{
+  background:var(--glass-active-bg);border-color:rgba(255,255,255,.45);color:#fff;
+  box-shadow:var(--glass-active-shadow);backdrop-filter:blur(12px);
+}
+#btnSyncUpstream.btn.u1::before{background:#fff;box-shadow:0 0 0 2px rgba(255,255,255,.28)}
+#btnSyncUpstream.btn.u1:hover{
+  background:linear-gradient(135deg,rgba(99,102,241,1),rgba(79,70,229,1));
+  border-color:rgba(255,255,255,.7);color:#fff;
+  box-shadow:0 6px 20px rgba(99,102,241,.42),inset 0 1px 0 rgba(255,255,255,.65);
+  transform:translateY(-1px);
+}
+#btnSyncAll.btn.primary{background:var(--glass-bg);border-color:var(--glass-border);
+  color:#334155;box-shadow:var(--glass-shadow)}
+#btnSyncAll.btn.primary:hover{background:var(--glass-bg-hover);border-color:rgba(99,102,241,.45);
+  color:#0f172a;box-shadow:var(--glass-hover-shadow);transform:translateY(-1px)}
+/* 云端备份区（侧边栏底部） */
+.action-group{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:none;max-width:100%}
+.action-group.cloud{display:block;position:static}
+.cloud-buttons{display:flex;align-items:center;gap:8px;flex-wrap:nowrap}
+.cloud-dest{
+  display:block;margin-top:6px;color:var(--sub);font-size:11.5px;font-weight:500;
+  line-height:1.45;text-align:center;white-space:normal;
+}
+.cloud-dest .dest-path{display:block;color:var(--sub);font-weight:550;white-space:nowrap}
+.cloud-dest .last-backup{display:block;color:var(--sub);font-weight:550;white-space:nowrap}
+/* 列表 / 卡片 双视图切换：统一液态玻璃 */
+.view-switch{display:inline-flex;gap:4px;border-radius:9px;background:transparent;flex:none}
+.view-switch button{
+  border:1px solid var(--glass-border);background:var(--glass-bg);backdrop-filter:blur(12px);
+  box-shadow:var(--glass-shadow);border-radius:8px;
+  padding:5px 9px;font:inherit;font-size:12.5px;font-weight:550;
+  color:var(--sub);cursor:pointer;display:inline-flex;align-items:center;gap:5px;line-height:1.5;
+  transition:background .18s,border-color .18s,box-shadow .18s,color .18s,transform .18s;
+}
+.view-switch button:hover{color:#0f172a;background:var(--glass-bg-hover);
+  border-color:rgba(99,102,241,.45);box-shadow:var(--glass-hover-shadow);transform:translateY(-1px)}
+.view-switch button.active{
+  background:var(--glass-active-bg);border-color:rgba(255,255,255,.45);color:#fff;
+  box-shadow:var(--glass-active-shadow);
+}
+/* 「更多 ▾」下拉菜单：收纳低频操作，原按钮 DOM 与事件全部保留 */
+.more-menu{position:relative;flex:none}
+.dropdown{
+  position:absolute;top:calc(100% + 6px);right:0;min-width:190px;z-index:999;
+  background:rgba(255,255,255,.82);border:1px solid rgba(255,255,255,.9);
+  backdrop-filter:blur(16px);border-radius:11px;padding:6px;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.9), 0 0 0 1px rgba(148,163,184,.2), 0 10px 30px rgba(15,23,42,.14);
+  display:flex;flex-direction:column;gap:3px;
+}
+.dropdown .btn{width:100%;justify-content:flex-start;font-size:13px;padding:8px 10px}
+.dropdown .sep{height:1px;background:rgba(148,163,184,.18);margin:4px 6px}
+/* 版本徽标：等宽字体，低调浅灰底 */
 .ver-tag{
   font-family:Consolas,Menlo,"Cascadia Mono",monospace;font-weight:700;font-size:12px;
-  color:var(--brand);background:var(--brand-soft);border:1px solid #c9d4f5;
+  color:#475569;background:#f1f5f9;border:1px solid var(--line);
   border-radius:6px;padding:2px 9px;flex:none;letter-spacing:.3px;
 }
-/* GitHub 已有新版：徽标转绿（学 DockerBuddy 的 has-update 态） */
+/* GitHub 已有新版：低饱和浅琥珀提示 */
 .ver-tag.has-update{
-  background:linear-gradient(180deg,#34d17c,#16a34a);border-color:#7fe6ae;color:#fff;
-  box-shadow:0 2px 6px rgba(22,163,74,.4);
+  background:#fffbeb;border-color:#fde68a;color:#92400e;box-shadow:none;
 }
-/* GitHub 链接按钮（学 DockerBuddy：橙红胶囊，右上角醒目） */
+/* GitHub 链接按钮：深色磨砂玻璃极客徽章，常驻顶栏最右端 */
 .gh-link{
-  display:inline-flex;align-items:center;gap:6px;color:#fff;font-size:13.5px;font-weight:700;
-  text-decoration:none;background:linear-gradient(180deg,#ff8a4c,#f4511e);
-  border:1px solid #ffb28a;border-radius:8px;padding:8px 15px;
-  box-shadow:0 2px 6px rgba(244,81,30,.35);transition:filter .15s;
+  display:inline-flex;align-items:center;gap:7px;color:#fff;font-size:12.5px;font-weight:650;
+  text-decoration:none;background:rgba(30,41,59,.88);border:1px solid rgba(255,255,255,.16);
+  backdrop-filter:blur(12px);border-radius:8px;
+  padding:6px 12px;line-height:1.5;white-space:nowrap;flex:none;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.18), 0 2px 8px rgba(15,23,42,.18);
+  transition:background .18s,border-color .18s,box-shadow .18s,transform .18s;
 }
-.gh-link:hover{filter:brightness(1.08)}
-.gh-link svg{flex:none}
-/* ---------- 筛选区 ---------- */
+.gh-link:hover{background:rgba(15,23,42,.96);border-color:rgba(99,102,241,.55);
+  box-shadow:0 4px 14px rgba(99,102,241,.24),inset 0 1px 0 rgba(255,255,255,.22);transform:translateY(-1px)}
+.gh-link svg{flex:none;width:15px;height:15px}
+/* ---------- 吸顶工具栏（单行紧凑 · 液态玻璃） ---------- */
+/* 左右内边距与 .wrap（20px）严格一致：顶栏与下方卡片网格左右边线垂直对齐；
+   space-between 让筛选器 / 操作按钮组 / 搜索+GitHub 三组均匀铺满整行，无大块空白 */
 .panel{
-  padding:16px 24px;background:#fff;border-bottom:1px solid var(--line);
-  display:flex;gap:10px;flex-wrap:wrap;align-items:center;
-  position:sticky;top:0;z-index:30;box-shadow:0 1px 6px rgba(20,28,56,.05);
+  padding:10px 20px;background:rgba(248,250,252,.78);border-bottom:1px solid rgba(255,255,255,.85);
+  backdrop-filter:blur(16px);
+  display:flex !important;gap:6px !important;flex-wrap:nowrap !important;align-items:center !important;
+  justify-content:flex-start !important;width:100% !important;
+  overflow:visible;
+  position:sticky;top:0;z-index:30;box-shadow:0 1px 10px rgba(15,23,42,.06);
+}
+/* 右侧组：display:contents，搜索框与 GitHub 成为顶栏 flex 的直接子项；
+   注意 .more-menu（更多▾）与 .search-wrap 保留 position:relative 包裹，不使用 contents */
+.panel-right{
+  display:contents;
+}
+/* 筛选组：display:contents，筛选控件成为顶栏 flex 的直接子项 */
+.filters{display:contents}
+/* 搜索框：紧凑宽度 260~300px，科技紫描边 + 右侧放大镜图标 */
+.search-wrap{
+  position:relative;display:flex;align-items:center;
+  flex:2 1 240px !important;min-width:180px !important;max-width:340px !important;margin-left:0;
 }
 .panel input[type=search],.panel select{
-  font:inherit;font-size:14px;font-weight:500;padding:10px 13px;
-  border:1px solid var(--line);border-radius:9px;
-  background:#fff;color:var(--txt);outline:none;
+  font:inherit;font-size:12.5px;font-weight:500;padding:6px 9px;
+  border:1px solid var(--glass-border);border-radius:8px;
+  background:var(--glass-bg);color:var(--txt);outline:none;line-height:1.5;
+  backdrop-filter:blur(12px);box-shadow:var(--glass-shadow);
+  transition:background .18s,border-color .18s,box-shadow .18s;
 }
-.panel input[type=search]{flex:1;min-width:200px}
-.panel input[type=search]:focus,.panel select:focus{border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-soft)}
-.panel select{min-width:130px;cursor:pointer}
-.chips{display:flex;gap:8px;flex-wrap:wrap;width:100%;margin-top:3px}
+.panel input[type=search]{
+  width:100%;min-width:180px;padding-right:34px;
+  border:1.5px solid #6366F1;
+}
+/* 悬停/聚焦：加深描边 + 柔和紫光晕 */
+.panel input[type=search]:hover,.panel input[type=search]:focus{
+  border-color:#4F46E5;
+  box-shadow:0 0 0 3px rgba(99,102,241,.15);
+}
+/* 搜索框右侧放大镜图标：pointer-events:none，点击区域直接落到输入框完成聚焦 */
+.search-ico{
+  position:absolute;right:10px;top:50%;transform:translateY(-50%);
+  width:15px;height:15px;flex:none;pointer-events:none;
+  stroke:#6366F1;stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round;
+}
+.panel select:focus{background:var(--glass-bg-hover);
+  border-color:rgba(99,102,241,.45);box-shadow:var(--glass-hover-shadow)}
+/* 下拉框按内容自适应完整宽度，避免「全部网盘 / 检测状态 / 最新优先」被截断 */
+.panel select{width:auto;min-width:0;max-width:none;flex:none;cursor:pointer;
+  white-space:nowrap;text-overflow:clip}
+.panel .btn{padding:6px 7px;font-size:12.5px}
+.panel select{padding:6px 7px}
+.view-switch button{padding:5px 7px}
+/* 「更多 ▾」按钮加宽：左右内边距舒展，视觉更协调 */
+#btnMoreMenu{min-width:84px;padding:6px 18px;justify-content:center}
+/* 顶栏控件弹性适配（高优先级）：大屏 flex 平分伸展、文字图标居中；小屏 min-width:max-content 收至刚好包住文字 */
+#fp,#fck,#sort,#btnReset,#btnCheck,#btnSyncUpstream,#btnSyncAll,#btnMoreMenu,#ghLink,.view-switch{
+  flex:1 1 0% !important;min-width:max-content !important;display:inline-flex !important;
+  align-items:center !important;justify-content:center !important;text-align:center !important;white-space:nowrap !important;
+}
+#fp,#fck,#sort,#btnReset,#btnCheck,#btnSyncUpstream,#btnSyncAll,#btnMoreMenu{padding:6px 10px}
+#ghLink{padding:6px 10px}
+/* 「更多 ▾」外层包裹同样拉伸吃掉空隙；下拉菜单项保持通栏 */
+#moreMenuWrap{flex:1 1 0% !important;min-width:max-content !important;display:flex !important}
+.dropdown .btn{width:100% !important}
+/* 顶栏浅色控件文字定稿：深墨 #0f172a、字重 600、字号 13.5px，对比度拉满；
+   线性 SVG 图标 stroke 跟随 currentColor 同步加深，线宽加粗至 2.1
+   （科技紫实心 #btnSyncUpstream、选中态视图按钮、GitHub 深色按钮白字不受影响） */
+#fp,#fck,#sort,#btnReset,#btnCheck,#btnSyncAll,#btnMoreMenu,.view-switch button:not(.active){
+  color:#0f172a !important;font-weight:600 !important;font-size:13.5px !important;
+}
+#btnReset .ico,#btnCheck .ico,#btnSyncAll .ico,.view-switch button:not(.active) .ico{
+  stroke-width:2.1;
+}
+/* 窄屏（<1750px）单行紧凑排布：水平内边距保持 20px 与 .wrap 对齐 */
+@media (max-width:1750px){
+  .panel{padding:10px 20px;gap:4px}
+  .panel .btn{padding:6px 6px;font-size:12px}
+  .panel select{padding:6px 6px;font-size:12px}
+  #fp,#fck,#sort,#btnReset,#btnCheck,#btnSyncUpstream,#btnSyncAll,#btnMoreMenu{padding:6px 6px}
+  #ghLink{padding:6px 9px;font-size:12px}
+  .view-switch button{padding:5px 6px;font-size:12px}
+  .search-wrap{margin-left:0}
+}
+/* 更窄屏（≤1560px）空间不足：改为左对齐排列并收紧内边距，优先保单行不溢出 */
+@media (max-width:1560px){
+  .panel{padding:10px 12px;justify-content:flex-start}
+}
+/* ---------- 侧边栏垂直分类导航（#chips）：独立液态玻璃小卡片 ---------- */
+.chips{display:flex;flex-direction:column;gap:0}
 .chip{
-  font-size:13.5px;font-weight:550;padding:6px 13px;border-radius:20px;
-  border:1px solid var(--line);background:#fff;color:var(--sub);
-  cursor:pointer;user-select:none;transition:.15s;
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  width:100%;font-size:13.5px;line-height:1.4;font-weight:550;padding:8px 10px;
+  border-radius:10px;margin-bottom:5px;
+  border:1px solid var(--glass-border);background:var(--glass-bg);color:#475569;
+  backdrop-filter:blur(12px);box-shadow:var(--glass-shadow);
+  cursor:pointer;user-select:none;text-align:left;
+  transition:background .18s,border-color .18s,box-shadow .18s,color .18s,transform .18s;
 }
-.chip:hover{border-color:var(--brand);color:var(--brand)}
-.chip.on{background:var(--brand);border-color:var(--brand);color:#fff;font-weight:600}
-.chip .c{opacity:.75;font-size:12.5px;font-weight:600;margin-left:4px}
-/* 「最近更新」筛选胶囊：淡色版（淡蓝底 + 蓝字 + 浅描边），固定排在所有板块之前 */
-.chip.nwchip{
-  background:var(--brand-soft);border-color:#c9d4f5;color:var(--brand);
-  font-weight:650;
+.chip:hover{background:var(--glass-bg-hover);border-color:rgba(99,102,241,.45);
+  box-shadow:var(--glass-hover-shadow);color:#0f172a;transform:translateY(-1px)}
+.chip.on{
+  background:var(--glass-active-bg);border-color:rgba(255,255,255,.45);color:#fff;
+  font-weight:650;box-shadow:var(--glass-active-shadow);backdrop-filter:blur(12px);
 }
-.chip.nwchip:hover{border-color:var(--new);color:var(--new);background:#e2eaff}
-.chip.nwchip.on{background:var(--brand);border-color:var(--brand);color:#fff}
-.chip.nwchip .c{opacity:.85}
+.chip .c{
+  flex:none;background:rgba(255,255,255,.72);border:1px solid rgba(255,255,255,.85);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.9);backdrop-filter:blur(8px);
+  color:#64748b;border-radius:10px;
+  padding:1px 7px;font-size:11.5px;font-weight:650;font-variant-numeric:tabular-nums;
+}
+.chip:hover .c{background:rgba(255,255,255,.96);color:var(--brand)}
+.chip.on .c{background:rgba(255,255,255,.22);border-color:rgba(255,255,255,.35);color:#fff;box-shadow:none}
+/* 「最近更新」：固定排在分类导航第二项，浅蓝玻璃态 */
+.chip.nwchip{background:rgba(239,246,255,.78);color:var(--new-deep);font-weight:650}
+.chip.nwchip .c{background:rgba(219,234,254,.85);color:#1d4ed8}
+.chip.nwchip:hover{background:rgba(255,255,255,.95);color:var(--new-deep)}
+.chip.nwchip.on{background:var(--glass-active-bg);color:#fff}
+.chip.nwchip.on .c{background:rgba(255,255,255,.22);color:#fff}
 /* ---------- 结果区 ---------- */
-.wrap{padding:18px 24px 60px;max-width:1400px;margin:0 auto}
+.wrap{padding:18px 20px 60px;width:100%;max-width:none;margin:0}
 .resbar{display:flex;align-items:center;gap:10px;margin:0 0 12px;color:var(--sub);font-size:14px}
 .resbar b{color:var(--txt);font-size:16.5px;font-weight:700}
 .card{
   background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden;
 }
+/* ---------- 卡片视图（3 列响应式网格） ---------- */
+.card-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px}
+@media(max-width:520px){.card-grid{grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}}
+.res-card{
+  background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden;
+  display:flex;flex-direction:column;transition:transform .16s,box-shadow .16s,border-color .16s;
+  cursor:default;
+}
+.res-card:hover{transform:translateY(-2px);box-shadow:0 8px 24px rgba(15,23,42,.08);border-color:#cbd5e1}
+.rc-cover{position:relative;aspect-ratio:16/9;overflow:hidden;background:#f1f5f9}
+.rc-cover img{width:100%;height:100%;object-fit:cover;display:block;cursor:zoom-in}
+.rc-cover .rc-plat{
+  position:absolute;left:10px;top:10px;padding:3px 9px;border-radius:6px;
+  font-size:11.5px;font-weight:700;letter-spacing:.01em;
+  background:#fff;color:#334155;border:1px solid var(--line);
+  box-shadow:0 2px 8px rgba(15,23,42,.18);
+}
+.rc-cover .rc-plat.q{background:var(--quark-bg);color:var(--quark);border-color:var(--quark-line)}
+.rc-cover .rc-plat.b{background:var(--baidu-bg);color:var(--baidu);border-color:var(--baidu-line)}
+.rc-cover .rc-plat.x{background:var(--xunlei-bg);color:var(--xunlei);border-color:var(--xunlei-line)}
+.rc-body{padding:12px 14px 13px;display:flex;flex-direction:column;flex:1;gap:7px}
+.rc-title{font-size:14.5px;font-weight:650;line-height:1.45;color:var(--txt);
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.rc-title .nw{font-size:10.5px;padding:2px 6px}
+.rc-desc{font-size:12.5px;color:var(--sub);line-height:1.55;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:38px}
+.rc-tags{display:flex;gap:5px;flex-wrap:wrap;min-height:22px}
+.rc-tags em{background:#f1f5f9;color:#475569;border:1px solid #e8edf3;font-style:normal;
+  padding:2px 8px;border-radius:20px;font-size:11.5px;font-weight:500}
+.rc-foot{margin-top:auto;padding-top:9px;border-top:1px solid #f1f5f9;
+  display:flex;align-items:center;justify-content:space-between;gap:8px}
+.rc-board{background:#f1f5f9;color:#475569;border:1px solid #e8edf3;padding:3px 9px;
+  border-radius:20px;font-size:11.5px;font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rc-open{
+  display:inline-flex;align-items:center;justify-content:center;padding:6px 14px;border-radius:8px;
+  background:var(--glass-active-bg);border:1px solid rgba(255,255,255,.45);
+  backdrop-filter:blur(12px);box-shadow:var(--glass-active-shadow);
+  color:#fff;text-decoration:none;font-size:12.5px;font-weight:600;flex:none;
+  transition:box-shadow .18s,transform .18s;
+}
+.rc-open:hover{box-shadow:0 6px 20px rgba(99,102,241,.42),inset 0 1px 0 rgba(255,255,255,.65);transform:translateY(-1px)}
+.rc-foot .ck{margin-left:4px;font-size:10.5px;padding:2px 6px}
+/* 无封面智能排版兜底：按板块生成渐变色板 + 资源名称前 2~4 大字 */
+.cov-art{
+  position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center;
+  overflow:hidden;color:#fff;user-select:none;
+}
+/* 细腻网格纹理 + 柔和光晕，让渐变封面更具质感 */
+.cov-art::before{
+  content:"";position:absolute;inset:0;pointer-events:none;
+  background-image:linear-gradient(rgba(255,255,255,.13) 1px,transparent 1px),
+                   linear-gradient(90deg,rgba(255,255,255,.13) 1px,transparent 1px);
+  background-size:22px 22px;
+  -webkit-mask-image:linear-gradient(135deg,rgba(0,0,0,.9),rgba(0,0,0,.2));
+  mask-image:linear-gradient(135deg,rgba(0,0,0,.9),rgba(0,0,0,.2));
+}
+.cov-art::after{
+  content:"";position:absolute;inset:0;pointer-events:none;
+  background:radial-gradient(circle at 82% 16%,rgba(255,255,255,.20),transparent 46%),
+             radial-gradient(circle at 12% 92%,rgba(0,0,0,.11),transparent 42%);
+}
+.cov-art .cov-word{
+  position:relative;z-index:1;font-weight:750;letter-spacing:.06em;line-height:1.24;
+  text-shadow:0 2px 10px rgba(0,0,0,.18);text-align:center;white-space:pre-line;
+  padding:0 8px;max-width:100%;overflow:hidden;display:-webkit-box;
+  -webkit-line-clamp:2;-webkit-box-orient:vertical;
+}
+.rc-cover .cov-art .cov-word{font-size:32px}
+/* 列表视图中的小尺寸排版封面（48x48） */
+td.cv .cov-art{border-radius:8px}
+td.cv .cov-art .cov-word{font-size:14px;letter-spacing:0;-webkit-line-clamp:1;white-space:nowrap}
 table{width:100%;border-collapse:collapse}
 thead th{
   background:#fafbfe;text-align:left;font-weight:700;font-size:13.5px;color:#374151;
@@ -115,72 +456,68 @@ thead th{
 }
 tbody td{padding:12px 14px;border-bottom:1px solid #f2f4f9;vertical-align:top;font-weight:500}
 tbody tr:last-child td{border-bottom:none}
-tbody tr:hover{background:#fafbff}
+tbody tr{background:#fff}
+tbody tr:hover{background:#f8fafc}
 td.no{color:var(--sub);font-variant-numeric:tabular-nums;width:50px;font-size:13.5px}
 /* 双击 # 序号可编辑该行资源：悬停给一点视觉提示 */
 td.no.editable{cursor:pointer;user-select:none}
-td.no.editable:hover{color:var(--brand);background:rgba(59,110,227,.08);border-radius:4px}
+td.no.editable:hover{color:var(--txt);background:#f1f5f9}
 /* 链接检测结果徽章：绿=有效 红=失效 灰=待确认 */
-.ck{display:inline-block;margin-left:8px;font-size:11.5px;line-height:1;padding:3px 8px;border-radius:10px;white-space:nowrap}
-.ck-ok{background:#e6f6ec;color:#1a7f37}
-.ck-bad{background:#fdeaea;color:#c0392b}
-.ck-unk{background:#eef1f5;color:var(--sub)}
+.ck{display:inline-block;margin-left:8px;font-size:11.5px;line-height:1;padding:3px 8px;border-radius:10px;white-space:nowrap;border:1px solid transparent}
+.ck-ok{background:#ecfdf5;color:#047857;border-color:#d1fae5}
+.ck-bad{background:#fef2f2;color:#b91c1c;border-color:#fee2e2}
+.ck-unk{background:#f1f5f9;color:var(--sub);border-color:#e2e8f0}
 td.bd{width:96px;white-space:nowrap}
-td.bd span{background:var(--brand-soft);color:var(--brand);padding:3px 9px;border-radius:6px;font-size:12.5px;font-weight:650}
-/* 封面列：48x48 圆角缩略图，无封面显示浅灰占位 */
+td.bd span{background:#f1f5f9;color:#475569;padding:3px 9px;border-radius:20px;font-size:12px;font-weight:550;border:1px solid #e8edf3}
+/* 封面列：48x48 圆角缩略图，无封面走 .cov-art 智能渐变排版 */
 td.cv{width:64px;white-space:nowrap;text-align:center}
 td.cv img{width:48px;height:48px;object-fit:cover;border-radius:8px;display:block;margin:0 auto;
   border:1px solid var(--line);cursor:zoom-in;transition:.15s;background:#f1f3f9}
 td.cv img:hover{transform:scale(1.08);box-shadow:0 3px 10px rgba(20,28,56,.18)}
-td.cv .noc{width:48px;height:48px;border-radius:8px;background:#f1f3f9;border:1px solid var(--line);
-  color:#9ca3af;font-size:10.5px;display:flex;align-items:center;justify-content:center;margin:0 auto}
+td.cv .cov-art{width:48px;height:48px;margin:0 auto;border:1px solid rgba(255,255,255,.35)}
 td.plat{width:88px;white-space:nowrap}
-td.plat span{padding:3px 9px;border-radius:6px;font-size:12.5px;font-weight:650;background:#eef0f5;color:#374151}
-td.plat span.q{background:var(--quark-bg);color:var(--quark)}
-td.plat span.b{background:var(--baidu-bg);color:var(--baidu)}
-td.plat span.x{background:var(--xunlei-bg);color:var(--xunlei)}
+/* 网盘徽章：低饱和莫兰迪色系（浅色背景 + 深色文字 + 1px 同色系细边框） */
+td.plat span{padding:3px 9px;border-radius:6px;font-size:12px;font-weight:550;background:#f1f5f9;color:#475569;border:1px solid var(--line)}
+td.plat span.q{background:var(--quark-bg);color:var(--quark);border-color:var(--quark-line)}
+td.plat span.b{background:var(--baidu-bg);color:var(--baidu);border-color:var(--baidu-line)}
+td.plat span.x{background:var(--xunlei-bg);color:var(--xunlei);border-color:var(--xunlei-line)}
 td.tg{width:136px}
-td.tg em{background:var(--tag);color:#374151;font-style:normal;padding:3px 9px;border-radius:6px;font-size:12.5px;font-weight:550;display:inline-block;max-width:124px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}
+td.tg em{background:#f1f5f9;color:#475569;border:1px solid #e8edf3;font-style:normal;padding:3px 9px;border-radius:20px;font-size:12px;font-weight:500;display:inline-block;max-width:124px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}
 td.lk{width:76px;white-space:nowrap}
 td.lk a{
-  display:inline-block;padding:6px 14px;border-radius:7px;background:var(--brand);
+  display:inline-block;padding:6px 14px;border-radius:8px;background:var(--glass-active-bg);
+  border:1px solid rgba(255,255,255,.45);backdrop-filter:blur(12px);
+  box-shadow:var(--glass-active-shadow);
   color:#fff;text-decoration:none;font-size:13px;font-weight:600;
+  transition:box-shadow .18s,transform .18s;
 }
-td.lk a:hover{background:#2843ad}
+td.lk a:hover{box-shadow:0 6px 20px rgba(99,102,241,.42),inset 0 1px 0 rgba(255,255,255,.65);transform:translateY(-1px)}
 mark{background:#ffe9a8;padding:0 2px;border-radius:3px;font-weight:700}
 .name{line-height:1.55;font-weight:550}
-/* 「最近更新」条目的橙色角标、日期、简介 */
+/* 「最近更新」条目的低饱和角标、日期、简介 */
 .nw{display:inline-block;background:var(--new-soft);color:var(--new-deep);
   border:1px solid var(--new-line);
   font-size:11.5px;line-height:1.2;padding:3px 7px;border-radius:4px;margin-right:7px;
-  vertical-align:middle;font-weight:700;letter-spacing:.3px;white-space:nowrap}
+  vertical-align:middle;font-weight:650;letter-spacing:.3px;white-space:nowrap}
 .dt{display:inline-block;color:var(--sub);font-size:12.5px;font-weight:600;margin-right:9px;
   font-variant-numeric:tabular-nums;vertical-align:middle}
 .sm{color:var(--sub);font-size:12.5px;margin-top:4px;line-height:1.55;font-weight:450;
   display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-/* 「最近更新」整行左侧加蓝色竖条（跟随金山1），滚动时也能一眼认出 */
-tr.isnew td.no{box-shadow:inset 3px 0 0 var(--new)}
-tr.isnew{background:#f2f6ff}
-tr.isnew:hover{background:#e9efff}
-/* 各上游来源的行底色（与同步按钮颜色对应） */
-tr.src-ks1{background:#f2f6ff}
-tr.src-ks1:hover{background:#e9efff}
-tr.src-fs1{background:#effaf4}
-tr.src-fs1:hover{background:#e4f5ec}
-tr.src-ks2{background:#fff6ea}
-tr.src-ks2:hover{background:#ffedd8}
-tr.src-man{background:#f7f2ff}
-tr.src-man:hover{background:#f0e8ff}
-tr.src-tg{background:#eef9fb}
-tr.src-tg:hover{background:#e1f3f7}
-/* 来源角标（行内小标签，颜色与按钮/底色一致） */
+/* 来源识别：整行纯净白底 + hover 浅灰，仅在第一列左侧用 3px 彩色细竖条标识来源 */
+tr.src-u1 td.no,tr.isnew td.no{box-shadow:inset 3px 0 0 var(--src-u1)}
+tr.src-u2 td.no{box-shadow:inset 3px 0 0 var(--src-u2)}
+tr.src-u3 td.no{box-shadow:inset 3px 0 0 var(--src-u3)}
+tr.src-man td.no{box-shadow:inset 3px 0 0 var(--src-man)}
+tr.src-tg td.no{box-shadow:inset 3px 0 0 var(--src-tg)}
+/* 来源角标：低饱和浅底 + 深字 + 同色系细边框 */
 .srctag{display:inline-block;font-size:10.5px;line-height:16px;padding:0 6px;
-        border-radius:4px;margin-right:5px;color:#fff;vertical-align:1px}
-.srctag.c-ks1{background:var(--brand)}
-.srctag.c-fs1{background:#0e9f6e}
-.srctag.c-ks2{background:#d97706}
-.srctag.c-man{background:#7c5cd6}
-.srctag.c-tg{background:#0e8fa3}
+        border-radius:4px;margin-right:5px;color:#475569;vertical-align:1px;font-weight:600;
+        background:#f1f5f9;border:1px solid var(--line)}
+.srctag.c-u1{background:#eff6ff;color:#2563eb;border-color:#dbeafe}
+.srctag.c-u2{background:#ecfdf5;color:#047857;border-color:#d1fae5}
+.srctag.c-u3{background:#fffbeb;color:#b45309;border-color:#fde68a}
+.srctag.c-man{background:#f5f3ff;color:#6d28d9;border-color:#ede9fe}
+.srctag.c-tg{background:#ecfeff;color:#0e7490;border-color:#cffafe}
 /* 行内「改」按钮：编辑该资源（名称/板块/标签/封面），修改不被同步覆盖 */
 .more{padding:20px;text-align:center}
 /* 封面点击放大（lightbox） */
@@ -229,27 +566,54 @@ tr.src-tg:hover{background:#e1f3f7}
   position:fixed;inset:0;background:var(--bg);display:flex;align-items:center;
   justify-content:center;flex-direction:column;gap:14px;z-index:99;color:var(--sub);font-size:13px;
 }
-#boot .ring{width:34px;height:34px;border:3px solid var(--line);border-top-color:var(--brand);border-radius:50%;animation:sp .8s linear infinite}
+#boot .ring{width:34px;height:34px;border:3px solid var(--line);border-top-color:#94a3b8;border-radius:50%;animation:sp .8s linear infinite}
 @keyframes sp{to{transform:rotate(360deg)}}
 .err{max-width:560px;background:#fff;border:1px solid var(--line);border-radius:12px;padding:22px;line-height:1.8}
 .err code{background:#f3f4f8;padding:2px 6px;border-radius:4px;font-size:12.5px}
+@media(max-width:1360px){
+  .panel input[type=search]{min-width:180px}
+}
+@media(max-width:1100px){
+  .panel input[type=search]{min-width:180px}
+}
 @media(max-width:820px){
-  .wrap,.panel,.top{padding-left:14px;padding-right:14px}
+  .sidebar{width:190px}
+  .wrap,.panel{padding-left:14px;padding-right:14px}
   td.bd,td.plat,td.tg,td.cv,th.bd,th.plat,th.tg,th.cv{display:none}
   thead th{position:static}
 }
 /* ---------- 手动添加弹窗 ---------- */
-#mask,#tmask,#emask{position:fixed;inset:0;background:rgba(15,23,42,.45);display:none;align-items:flex-start;justify-content:center;z-index:90;padding:36px 14px;overflow:auto}
-#mask.show,#tmask.show,#emask.show{display:flex}
-.mbox{background:#fff;border-radius:14px;width:min(560px,100%);padding:20px 22px;box-shadow:0 10px 40px rgba(0,0,0,.2);color:var(--txt)}
+#mask,#tmask,#emask,#cmask,#donateMask,#batchMask{position:fixed;inset:0;background:rgba(15,23,42,.45);display:none;align-items:flex-start;justify-content:center;z-index:90;padding:36px 14px;overflow:auto}
+#mask.show,#tmask.show,#emask.show,#cmask.show,#donateMask.show,#batchMask.show{display:flex}
+.mbox{background:rgba(255,255,255,.88);border:1px solid rgba(255,255,255,.9);backdrop-filter:blur(18px);
+  border-radius:14px;width:min(560px,100%);padding:20px 22px;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.9),0 10px 40px rgba(15,23,42,.22);color:var(--txt)}
 .mbox h3{margin:0 0 4px;font-size:16px}
 .mbox .hint{font-size:12px;color:var(--sub);margin-bottom:12px;line-height:1.7}
+.steps{margin:0 0 14px;padding-left:20px;font-size:13px;line-height:1.85;color:#334155}
+.steps li{margin-bottom:7px}
+.steps code{background:rgba(99,102,241,.08);border:1px solid rgba(99,102,241,.16);
+  padding:1px 5px;border-radius:4px;font-size:12px;color:#4338ca;font-family:Consolas,Menlo,monospace}
+.steps a{color:var(--brand);text-decoration:none;font-weight:600}
+.steps a:hover{text-decoration:underline}
 #pasteBox{width:100%;min-height:68px;resize:vertical;font-size:12.5px;margin-bottom:10px}
 .mrow{display:flex;gap:10px;margin-bottom:10px;align-items:center}
 .mrow label{flex:none;width:64px;font-size:13px;color:var(--sub);text-align:right}
 .mrow input,.mrow select{flex:1;min-width:0}
-.mrow input.req{border-color:var(--brand)}
+.mrow input.req{border-color:#cbd5e1}
 .mfoot{display:flex;gap:10px;justify-content:flex-end;margin-top:8px}
+.mfoot-sp{flex:1}
+/* 编辑弹窗：手动判定链接状态（三选一，克制的浅色玻璃胶囊） */
+.ck-pick{display:flex;align-items:center;gap:8px;flex:1;flex-wrap:wrap}
+.ck-opt{padding:5px 11px;font-size:12.5px;border-radius:7px;color:#475569}
+.ck-opt.on{font-weight:650;border-color:rgba(99,102,241,.45);background:rgba(238,242,255,.9);color:var(--brand)}
+.ck-opt[data-s=valid].on{background:#ecfdf3;border-color:#a7f3d0;color:#15803d}
+.ck-opt[data-s=invalid].on{background:#fef2f2;border-color:#fecaca;color:#b91c1c}
+.ck-opt[data-s=unknown].on{background:#f1f5f9;border-color:#cbd5e1;color:#475569}
+/* 编辑弹窗左下角：低调的删除按钮，与右侧取消/保存拉开距离 */
+#eDelete{font-size:12px;padding:6px 10px;color:#b91c1c;
+  background:rgba(255,255,255,.72);border:1px solid rgba(239,68,68,.28)}
+#eDelete:hover{background:#fef2f2;border-color:rgba(220,38,38,.55);color:#991b1b}
 #mMsg{font-size:12.5px;min-height:16px;flex:1;align-self:center}
 #mMsg.err{color:#c0392b}
 #mMsg.ok{color:#1a7f37}
@@ -259,8 +623,90 @@ tr.src-tg:hover{background:#e1f3f7}
 #eMsg{font-size:12.5px;min-height:16px}
 #eMsg.err{color:#c0392b}
 #eMsg.ok{color:#1a7f37}
-.btn.manual{background:#fff;color:var(--brand);border:1.5px solid var(--brand)}
-.btn.manual:hover{background:#eef2ff}
+/* 侧边栏「手动添加」默认亮起液态紫蓝流光玻璃态，「电报采集」保持通透冷白玻璃态 */
+.btn.manual{background:var(--glass-active-bg);border-color:rgba(255,255,255,.45);color:#fff;
+  box-shadow:var(--glass-active-shadow);backdrop-filter:blur(12px)}
+.btn.manual:hover{background:linear-gradient(135deg,rgba(99,102,241,1),rgba(79,70,229,1));
+  border-color:rgba(255,255,255,.7);color:#fff;box-shadow:0 6px 20px rgba(99,102,241,.42),inset 0 1px 0 rgba(255,255,255,.65)}
+#btnManual.btn.manual{background:var(--glass-active-bg);border-color:rgba(255,255,255,.45);color:#fff;
+  box-shadow:var(--glass-active-shadow)}
+/* ---------- v3.2.0 一机一码 · 授权徽章与赞赏弹窗 ---------- */
+#proBadge{flex:none;white-space:nowrap;font-size:12.5px !important;padding:6px 12px;border-radius:8px;
+  background:linear-gradient(135deg,rgba(255,251,235,.94),rgba(254,243,199,.9));
+  border:1px solid rgba(217,119,6,.42);color:#b45309;font-weight:700 !important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.95),0 2px 8px rgba(245,158,11,.16);
+  transition:transform .16s,box-shadow .16s}
+#proBadge:hover{transform:translateY(-1px);box-shadow:0 4px 14px rgba(245,158,11,.28),inset 0 1px 0 #fff}
+#proBadge.is-pro{background:linear-gradient(135deg,rgba(238,242,255,.96),rgba(224,231,255,.92));
+  border-color:rgba(99,102,241,.45);color:#4338ca}
+#proBadge.is-max{background:linear-gradient(135deg,#f9d976 0%,#e6a817 35%,#fff1b8 65%,#d4920b 100%);
+  border:1px solid rgba(180,120,10,.6);color:#5a3800;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.85),0 2px 12px rgba(218,158,20,.4);
+  background-size:200% 100%;animation:goldflow 4s linear infinite}
+@keyframes goldflow{0%{background-position:0% 50%}100%{background-position:200% 50%}}
+/* Pro 特权小徽章：小巧精致鎏金/蓝紫，激活后自动隐藏 */
+.pro-tag{display:inline-block;flex:none;margin-left:5px;padding:1px 5px;border-radius:5px;
+  font-size:9px;font-weight:800;letter-spacing:.5px;line-height:1.45;vertical-align:middle;
+  background:linear-gradient(135deg,#fde68a 0%,#c4b5fd 55%,#818cf8 100%);
+  color:#4c1d95;border:1px solid rgba(139,92,246,.38);
+  box-shadow:0 1px 4px rgba(139,92,246,.22);text-shadow:0 1px 0 rgba(255,255,255,.65);cursor:pointer}
+body.pro-active .pro-tag{display:none}
+.pro-privilege{margin:10px 0 14px;padding:10px 14px;border-radius:10px;display:none;
+  background:linear-gradient(135deg,rgba(254,243,199,.9),rgba(238,242,255,.92));
+  border:1px solid rgba(217,119,6,.32);font-size:13px;color:#78350f;line-height:1.6}
+.pro-privilege b{color:#b45309}
+.cloud-auto{display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap}
+.cloud-auto .btn{padding:5px 9px;font-size:11.5px !important;justify-content:center}
+.cloud-auto span:last-child{font-size:11px;color:var(--sub)}
+.pro-textarea{width:100%;min-height:150px;resize:vertical;padding:10px 12px;border-radius:9px;
+  border:1px solid var(--line);background:#fff;color:#0f172a;font-family:Consolas,Menlo,monospace;
+  font-size:12.5px;line-height:1.6}
+#donateMask .mbox,#batchMask .mbox{width:min(860px,100%);padding:22px 24px}
+.pro-device{margin:10px 0 16px;padding:10px 14px;border-radius:10px;
+  background:rgba(99,102,241,.06);border:1px solid rgba(99,102,241,.18);
+  font-size:13px;color:#334155;line-height:1.6}
+.pro-device code{font-family:Consolas,Menlo,monospace;font-size:14px;font-weight:750;color:#4338ca;letter-spacing:.6px}
+.pro-cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:720px){.pro-cols{grid-template-columns:1fr}}
+.pro-col{background:rgba(255,255,255,.66);border:1px solid rgba(226,232,240,.9);
+  border-radius:12px;padding:14px 15px}
+.pro-col h4{margin:0 0 6px;font-size:14.5px;color:#0f172a}
+.pro-col .pro-sub{font-size:12px;color:var(--sub);line-height:1.65;margin-bottom:12px}
+.pro-qr{display:flex;align-items:stretch;justify-content:center;gap:10px;
+  padding:12px;border-radius:10px;background:#f8fafc;border:1px dashed #cbd5e1;margin-bottom:10px}
+.qr-card{margin:0;flex:1;min-width:0;text-align:center;border-radius:10px;padding:8px;background:#fff}
+.qr-card img{display:block;width:100%;max-width:176px;height:auto;max-height:190px;
+  object-fit:contain;margin:0 auto;border-radius:6px}
+.qr-card figcaption{margin-top:6px;font-size:12px;font-weight:750}
+.qr-card.wx{border:2px solid #07c160;box-shadow:0 2px 8px rgba(7,193,96,.14)}
+.qr-card.wx figcaption{color:#059669}
+.qr-card.ali{border:2px solid #1677ff;box-shadow:0 2px 8px rgba(22,119,255,.14)}
+.qr-card.ali figcaption{color:#1677ff}
+.pro-amt{display:flex;gap:6px;flex-wrap:wrap;justify-content:center;margin-bottom:12px}
+.pro-amt span{padding:4px 9px;border-radius:7px;font-size:12px;font-weight:700;
+  color:#b45309;background:#fef3c7;border:1px solid #fcd34d}
+.pro-tiers{display:flex;flex-direction:column;gap:7px;margin-bottom:12px}
+.pro-tier{display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:8px 11px;border-radius:9px;background:#f8fafc;border:1px solid var(--line);font-size:12.5px}
+.pro-tier b{color:#0f172a}
+.pro-tier .price{font-weight:750;color:#4338ca;white-space:nowrap}
+.pro-tier.max{background:linear-gradient(90deg,#fffbeb,#fef3c7);border-color:#fcd34d}
+.pro-tier.max .price{color:#b45309}
+.pro-claim{width:100%;justify-content:center;background:linear-gradient(135deg,#f59e0b,#d97706);
+  border-color:rgba(217,119,6,.55);color:#fff;font-weight:700 !important;padding:9px 12px}
+.pro-claim:hover{background:linear-gradient(135deg,#d97706,#b45309);color:#fff}
+.pro-input-row{display:flex;gap:8px;align-items:center;margin-top:10px}
+.pro-input-row input{flex:1;min-width:0;font-family:Consolas,Menlo,monospace;
+  letter-spacing:.4px;text-transform:uppercase;font-size:13px}
+.pro-msg{font-size:12.5px;min-height:18px;margin-top:10px;line-height:1.6;color:var(--sub)}
+.pro-msg.err{color:#c0392b}
+.pro-msg.ok{color:#15803d}
+.pro-status{padding:8px 11px;border-radius:8px;background:#ecfdf3;border:1px solid #a7f3d0;
+  color:#15803d;font-size:12.5px;margin-bottom:12px;display:none}
+/* ---------- 自定义上游源配置弹窗 ---------- */
+.btn.cfg{background:var(--glass-bg);border-color:var(--glass-border);color:#334155;white-space:nowrap}
+.btn.cfg:hover{background:var(--glass-bg-hover);border-color:rgba(99,102,241,.45);color:#0f172a}
+/* 自定义上游源配置 UI 已移至后台设置页 /settings.html */
 </style>
 </head>
 <body>
@@ -270,75 +716,133 @@ tr.src-tg:hover{background:#e1f3f7}
   <div>正在载入数据…</div>
 </div>
 
-<!-- 顶部状态栏 -->
-<div class="top" style="display:none" id="top">
-  <div class="brand">
-    <img src="logo.png" alt="盘仓 logo" style="width:136px;height:136px;border-radius:16px;flex:none;object-fit:cover">
-    <h1>盘仓</h1>
-    <span class="ver-tag" id="verTag" title="当前版本">v—</span>
+<!-- Win11 左侧常驻分类栏 -->
+<aside class="sidebar" id="sidebar" style="display:none">
+  <div class="sb-head">
+    <div class="sb-brand">
+      <img class="logo-img" src="logo.png" alt="盘仓 logo">
+      <div class="sb-brand-txt">
+        <div class="sb-brand-t1">
+          <h1>盘仓</h1>
+          <span class="ver-tag" id="verTag" title="当前版本">v3.1.0</span>
+        </div>
+        <span class="sb-sub">本地网盘链接管理</span>
+      </div>
+    </div>
+    <div class="stat" id="statTop"></div>
   </div>
-  <div class="stat" id="statTop"></div>
-  <div class="right">
-    <span id="syncStat" class="sync-stat" style="display:none"></span>
-    <a class="gh-link" id="ghLink" href="https://github.com/rachavip/PanVault" target="_blank" rel="noopener noreferrer" title="GitHub 项目主页 · 查看版本与更新">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.73.5.5 5.73.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.23-1.28-5.23-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11 11 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.12 3.05.74.81 1.18 1.84 1.18 3.1 0 4.42-2.69 5.39-5.25 5.68.41.36.78 1.06.78 2.14 0 1.55-.01 2.8-.01 3.18 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.73 18.27.5 12 .5z"/></svg>
-      <span>GitHub</span>
-    </a>
-    <a class="btn" id="btnBackup" href="/download-backup"
-       title="导出完整备份包（zip）：Excel 清单 + 全部封面图 + 你的编辑记录。与「导入还原」对应，导入时封面会自动挂回，是备份/迁移到新电脑的完整形态">导出备份</a>
-    <a class="btn" id="btnXlsx" href="/download"
-       title="仅下载 Excel 清单（不含封面图）。要连封面一起备份请用「导出备份」">下载 Excel</a>
-    <button class="btn" id="btnImport" title="导入备份包（zip，含封面）或纯 Excel 清单：按网盘链接去重，已有的跳过、没有的还原（含板块/标签/来源/简介/封面）">导入还原</button>
-    <input type="file" id="importFile" accept=".zip,.xlsx" style="display:none">
-    <button class="btn ks1" id="btnSyncKS" title="从金山文档抓取：资料归档 11 表 + 最近更新 + 封面（消耗配额较多，约半天免费额度）。资料类变化少，日常不必天天拉——自动任务每天只拉「最近更新」、每 7 天自动刷一次归档。想立刻刷归档时再点这个">同步上游（金山1）</button>
-    <button class="btn fs1" id="btnSyncFS" title="飞书1 上游已停更（2026-01 后无新数据），自动同步已不再拉取；手动点也基本没有新内容，仅在怀疑有补录时才需要">同步上游（飞书1）</button>
-    <button class="btn ks2" id="btnSyncKS2" title="金山2 影视类上游已停更（2026-01 后无新数据），自动同步已不再拉取；手动点也基本没有新内容，仅在怀疑有补录时才需要">同步上游（金山2）</button>
-    <button class="btn primary" id="btnSyncAll" title="一键同步所有上游（金山1 归档+最近更新 + 飞书1 + 金山2）。注意：飞书1/金山2 已停更，拉了也没有新内容、白耗当日配额——日常想手动更新，点「同步上游（金山1）」就够（含最近更新）">一键同步全部</button>
-    <button class="btn manual" id="btnManual" title="手动添加单个资源：粘贴分享文本自动识别链接/提取码/名称，智能建议板块与标签。链接必填，其余可改">＋ 手动添加</button>
-    <button class="btn" id="btnTG" title="电报采集：界面内登录 Telegram、勾选要采集的群组/频道、后台采集并自动入库，无需运行脚本">⚡ 电报采集</button>
-    <button class="btn" id="btnCheck" title="批量检测当前列表已显示资源的网盘链接是否有效：✅有效 / ❌失效 / ❓待确认（反爬严的网盘无法自动判定）。想检测更多，先点「加载更多」再检测；检测中再点一次可停止">🔗 链接检测</button>
+  <div class="sb-actions">
+    <button class="btn manual" id="btnManual" title="手动添加单个资源：粘贴分享文本自动识别链接/提取码/名称，智能建议板块与标签。链接必填，其余可改"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg><span class="bt">手动添加</span></button>
+    <button class="btn" id="btnTG" title="电报采集：界面内登录 Telegram、勾选要采集的群组/频道、后台采集并自动入库，无需运行脚本"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/></svg><span class="bt">电报采集</span></button>
   </div>
-</div>
+  <div class="sb-nav-title">板块分类导航</div>
+  <div class="chips sb-nav" id="chips"></div>
+  <div class="sb-cloud">
+    <div class="sb-cloud-title">云端备份</div>
+    <div class="action-group cloud">
+      <div class="cloud-buttons">
+        <button class="btn" id="btnR2Backup" title="Pro 特权：把当前清单、封面和你的编辑记录备份到云端（R2 / S3 / B2）。密钥保存在服务端 data/cloud_backup.json，浏览器不直连云端"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg><span class="bt">备份到云端</span><span class="pro-tag" data-feature="r2_backup" title="Pro 完整版特权">PRO</span></button>
+        <button class="btn" id="btnR2Restore" title="Pro 特权：从云端拉取最近一次备份：按网盘链接合并去重，已有的不动、没有的还原；不会删除现有数据"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 13v8"/><path d="m8 17 4 4 4-4"/><path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/></svg><span class="bt">从云端恢复</span><span class="pro-tag" data-feature="r2_restore" title="Pro 完整版特权">PRO</span></button>
+      </div>
+      <div class="cloud-auto">
+        <button class="btn" id="btnR2Auto" type="button" title="Pro 特权：同步完成后每天约 03:05 自动备份到云端（仅备份，绝不自动恢复）"><span class="bt">开启定时自动同步</span><span class="pro-tag" data-feature="r2_auto" title="Pro 完整版特权">PRO</span></button>
+        <span id="r2AutoState">未开启</span>
+      </div>
+      <span class="cloud-dest" id="cloudDest">
+        <span id="cloudAccount">备份位置：读取中…</span>
+        <span class="dest-path" id="cloudPath"></span>
+        <span class="last-backup" id="cloudLast"></span>
+      </span>
+      <div class="cloud-guide" id="cloudGuide" style="display:none">
+        ☁ 支持自建 S3 / R2 / B2 云备份
+        <button type="button" class="btn guide-btn" id="btnCloudGuide">配置教程 ?</button>
+      </div>
+    </div>
+  </div>
+</aside>
 
-<!-- 筛选面板 -->
-<div class="panel" style="display:none" id="panel">
-  <input type="search" id="q" placeholder="搜索资源名称 / 标签 / 链接…（回车立即搜）">
-  <select id="fp"><option value="">全部网盘</option></select>
-  <select id="fck" title="按链接检测结果筛选（先用「🔗 链接检测」跑完当前列表，这里才有数据）">
-    <option value="">全部检测结果</option>
-    <option value="valid">只看 ✅ 有效</option>
-    <option value="invalid">只看 ❌ 失效</option>
-    <option value="unknown">只看 ❓ 待确认</option>
-    <option value="checked">已检测过的</option>
-    <option value="notinvalid">排除 ❌ 失效</option>
-  </select>
-  <select id="sort">
-    <option value="new">最新优先（最近更新在前）</option>
-    <option value="def">默认顺序（板块内）</option>
-    <option value="az">名称 A→Z</option>
-    <option value="za">名称 Z→A</option>
-  </select>
-  <button class="btn" id="btnReset">重置</button>
-  <div class="chips" id="chips"></div>
+<div class="main">
+  <!-- 单行紧凑吸顶工具栏：左侧筛选/操作 + 最右侧搜索框与 GitHub -->
+  <div class="panel" style="display:none" id="panel">
+    <div class="filters">
+      <select id="fp"><option value="">全部网盘</option></select>
+      <select id="fck" title="按链接检测结果筛选（先用「链接检测」跑完当前列表，这里才有数据）">
+        <option value="">检测状态</option>
+        <option value="valid">只看有效</option>
+        <option value="invalid">只看失效</option>
+        <option value="unknown">只看待确认</option>
+        <option value="checked">已检测过的</option>
+        <option value="notinvalid">排除失效</option>
+      </select>
+      <select id="sort" title="最新优先（最近更新在前）">
+        <option value="new">最新优先</option>
+        <option value="def">默认顺序</option>
+        <option value="az">名称 A→Z</option>
+        <option value="za">名称 Z→A</option>
+      </select>
+      <button class="btn" id="btnReset"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg><span class="bt">重置</span></button>
+    </div>
+    <div class="top" id="top">
+      <div class="view-switch" role="group" aria-label="视图切换">
+        <button type="button" id="viewListBtn" title="列表视图"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg><span class="bt">列表</span></button>
+        <button type="button" id="viewCardBtn" class="active" title="卡片视图"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg><span class="bt">卡片</span></button>
+      </div>
+      <button class="btn" id="btnCheck" title="批量检测当前列表已显示资源的网盘链接是否有效：免费版单次最多 5 条；解锁 Pro 完整版可无限制全库巡检（反爬严的网盘无法自动判定）。检测中再点一次可停止"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span class="bt">链接检测</span><span class="pro-tag" data-feature="full_check" title="Pro 完整版：无限制全库巡检">PRO</span></button>
+      <button class="btn u1" id="btnSyncUpstream" title="只同步第 1 个启用的上游源（源在后台设置页 /settings 管理）"><span class="bt">同步上游（未配置）</span></button>
+      <button class="btn primary" id="btnSyncAll" title="一键同步所有已启用的自定义上游源；未配置时请先到后台设置页 /settings 添加"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg><span class="bt">一键同步全部</span></button>
+      <span id="syncStat" class="sync-stat" style="display:none"></span>
+      <div class="more-menu" id="moreMenuWrap">
+        <button class="btn" id="btnMoreMenu" type="button" aria-expanded="false">更多 ▾</button>
+        <div class="dropdown" id="moreMenu" style="display:none">
+          <div id="srcMenuItems" style="display:contents">
+            <!-- 单源同步菜单项：由 JS 按 data/sources.json 动态生成（第 2 个起的启用源） -->
+          </div>
+          <div class="sep"></div>
+          <a class="btn" id="btnBackup" href="/download-backup"
+             title="导出完整备份包（zip）：Excel 清单 + 全部封面图 + 你的编辑记录。与「导入还原」对应，导入时封面会自动挂回，是备份/迁移到新电脑的完整形态"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span class="bt">导出备份</span></a>
+          <a class="btn" id="btnXlsx" href="/download"
+             title="仅下载 Excel 清单（不含封面图）。要连封面一起备份请用「导出备份」"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/><path d="M9 3v18"/><path d="M15 3v18"/></svg><span class="bt">下载 Excel</span></a>
+          <button class="btn" id="btnImport" title="导入备份包（zip，含封面）或纯 Excel 清单：按网盘链接去重，已有的跳过、没有的还原（含板块/标签/来源/简介/封面）"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg><span class="bt">导入还原</span></button>
+          <div class="sep"></div>
+          <button class="btn" id="btnBatchImport" title="Pro 特权：批量粘贴导入多条网盘分享（免费版单次最多 3 条，Pro 无限制）"><span class="bt">批量导入</span><span class="pro-tag" data-feature="batch_import" title="Pro 完整版特权">PRO</span></button>
+          <button class="btn" id="btnExportEncrypted" title="Pro 特权：导出加密合集包（.pvenv，解密密码 PanVault_v3）"><span class="bt">导出加密合集包</span><span class="pro-tag" data-feature="export_encrypted" title="Pro 完整版特权">PRO</span></button>
+        </div>
+      </div>
+      <input type="file" id="importFile" accept=".zip,.xlsx" style="display:none">
+    </div>
+    <!-- 右手最顺手盲点区：加宽搜索框 + 最右端 GitHub 按钮 -->
+    <div class="panel-right">
+      <span class="search-wrap">
+        <input type="search" id="q" placeholder="搜索资源名称 / 标签 / 链接…">
+        <svg class="search-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+      </span>
+      <button type="button" class="btn" id="proBadge" title="查看赞赏支持与授权状态">☕ 赞赏解锁完整版</button>
+      <a class="gh-link" id="ghLink" href="https://github.com/rachavip/PanVault" target="_blank" rel="noopener noreferrer" title="GitHub 项目主页 · 查看版本与更新">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.73.5.5 5.73.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.23-1.28-5.23-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11 11 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.12 3.05.74.81 1.18 1.84 1.18 3.1 0 4.42-2.69 5.39-5.25 5.68.41.36.78 1.06.78 2.14 0 1.55-.01 2.8-.01 3.18 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.73 18.27.5 12 .5z"/></svg>
+        <span>GitHub</span>
+      </a>
+    </div>
 </div>
 
 <div class="wrap" style="display:none" id="result">
-  <div class="resbar">
-    <span>匹配 <b id="cnt">0</b> 条</span>
-    <span id="cntHint" style="color:var(--sub)"></span>
+    <div class="resbar">
+      <span>匹配 <b id="cnt">0</b> 条</span>
+      <span id="cntHint" style="color:var(--sub)"></span>
+    </div>
+    <div class="card" id="tableView">
+      <table>
+        <thead>
+          <tr>
+            <th>#</th><th class="bd">板块</th><th class="cv">封面</th><th>资源名称</th>
+            <th class="plat">网盘</th><th class="tg">标签</th><th>链接</th>
+          </tr>
+        </thead>
+        <tbody id="tb"></tbody>
+      </table>
+    </div>
+    <div class="card-grid" id="cardView" style="display:none"></div>
+    <div class="more" id="more"><button class="btn" id="btnMore"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg><span class="bt">加载更多</span></button></div>
   </div>
-  <div class="card">
-    <table>
-      <thead>
-        <tr>
-          <th>#</th><th class="bd">板块</th><th class="cv">封面</th><th>资源名称</th>
-          <th class="plat">网盘</th><th class="tg">标签</th><th>链接</th>
-        </tr>
-      </thead>
-      <tbody id="tb"></tbody>
-    </table>
-  </div>
-  <div class="more" id="more"><button class="btn" id="btnMore">加载更多</button></div>
 </div>
 
 <!-- 封面放大层 -->
@@ -378,7 +882,7 @@ tr.src-tg:hover{background:#e1f3f7}
 <!-- 电报采集弹窗：界面内登录/选群/采集，凭据只存本地 -->
 <div id="tmask">
   <div class="mbox">
-    <h3>⚡ 电报采集</h3>
+    <h3>电报采集</h3>
     <div class="hint" id="tgState">正在检查状态…</div>
 
     <!-- 步骤1：凭据（api_id/api_hash 需自己在 my.telegram.org 申请，只存本地） -->
@@ -439,6 +943,13 @@ tr.src-tg:hover{background:#e1f3f7}
     <div class="hint">改完点「保存修改」。修改会写入常驻覆盖层，<b>上游同步、智能分类都不会覆盖</b>。想换封面：直接在弹窗里 <b>Ctrl+V 粘贴图片</b>。</div>
     <div class="mrow"><label>链接</label><input id="eUrl" readonly style="color:var(--sub);background:#f6f7f9">
       <button class="btn" id="eCheck" style="flex:none;margin-left:8px" title="检测该网盘链接是否有效：能判定的给出有效/失效结论，反爬严的网盘会提示人工确认">检测</button></div>
+    <div class="mrow"><label>链接状态</label>
+      <div class="ck-pick" id="eCkPick" title="手动判定该链接状态，立即生效并同步到顶部筛选栏">
+        <button type="button" class="btn ck-opt" data-s="valid">✅ 有效</button>
+        <button type="button" class="btn ck-opt" data-s="invalid">❌ 失效</button>
+        <button type="button" class="btn ck-opt" data-s="unknown">❓ 待确认</button>
+      </div>
+    </div>
     <div class="mrow"><label>名称</label><input id="eName"></div>
     <div class="mrow"><label>板块</label><select id="eBoard"></select>
       <label style="width:44px">网盘</label><select id="ePlat"></select></div>
@@ -452,16 +963,93 @@ tr.src-tg:hover{background:#e1f3f7}
       <span id="eCovTip" style="font-size:12px;color:var(--sub)">当前封面（Ctrl+V 粘贴新图可替换）</span></div>
     <div id="eMsg"></div>
     <div class="mfoot">
+      <button class="btn" id="eDelete" type="button" title="永久删除该资源并加入屏蔽列表，同步上游与电报采集都不会再抓回">删除此条资源</button>
+      <span class="mfoot-sp"></span>
       <button class="btn" id="eCancel">取消</button>
       <button class="btn primary" id="eSave">保存修改</button>
     </div>
   </div>
 </div>
 
+<!-- 云端备份配置教程（开源用户首次部署未配置时显示） -->
+<div id="cmask" role="dialog" aria-modal="true" aria-label="云端备份配置教程">
+  <div class="mbox">
+    <h3>☁ 云端备份配置教程</h3>
+    <div class="hint">支持自建 S3 / Cloudflare R2 / Backblaze B2，密钥仅保存在服务端 <code>data/cloud_backup.json</code>，浏览器不直连云端。</div>
+    <ol class="steps">
+      <li>注册免费的 <a href="https://www.cloudflare.com/developer-platform/products/r2/" target="_blank" rel="noopener noreferrer">Cloudflare R2</a> 或 <a href="https://www.backblaze.com/b2/cloud-storage.html" target="_blank" rel="noopener noreferrer">Backblaze B2</a> 账号，创建存储桶并获取 Access Key。</li>
+      <li>复制 <code>cloud_backup.example.json</code> 为 <code>data/cloud_backup.json</code>，填入 endpoint、bucket、access_key_id、secret_access_key 等参数。</li>
+      <li>重启服务即可激活「备份到云端」与「从云端恢复」，实现一键云端备份与跨设备恢复。</li>
+    </ol>
+    <div class="mfoot"><button class="btn" id="btnCloudGuideClose" type="button">知道了</button></div>
+  </div>
+</div>
+
+<!-- v3.2.0 赞赏支持 / 四档授权 / 一机一码自动领码 -->
+<div id="donateMask" role="dialog" aria-modal="true" aria-label="赞赏支持与授权">
+  <div class="mbox">
+    <h3>☕ 赞赏支持 · 解锁 PanVault 完整版</h3>
+    <div class="hint">一机一码绑定：授权码与当前设备唯一绑定，不可跨设备复制使用；重装系统或升级版本只要 <code>data/</code> 保留，设备码不变。</div>
+    <div class="pro-status" id="proStatus"></div>
+    <div class="pro-device">当前设备码：<code id="proDeviceCode">读取中…</code>（一机一码绑定）</div>
+    <div class="pro-privilege" id="proPrivilege"></div>
+    <div class="pro-cols">
+      <div class="pro-col">
+        <h4>💝 随心扫码赞赏</h4>
+        <div class="pro-sub">单笔 ≥ 对应金额自动晋级对应档位，付款后点下方按钮自动领码并绑定本机：</div>
+        <div class="pro-qr">
+          <figure class="qr-card wx">
+            <img src="/data/donate_wx.jpg" alt="微信收款码" loading="lazy">
+            <figcaption>💚 微信赞赏</figcaption>
+          </figure>
+          <figure class="qr-card ali">
+            <img src="/data/donate_ali.jpg" alt="支付宝收款码" loading="lazy">
+            <figcaption>💙 支付宝赞赏</figcaption>
+          </figure>
+        </div>
+        <div class="pro-amt"><span>≥ ¥5.9 → 周卡</span><span>≥ ¥14.9 → 月卡</span><span>≥ ¥39.9 → 年卡</span><span>≥ ¥69.9 → 终身版</span></div>
+        <button class="btn pro-claim" id="btnClaimCode" type="button">⚡ 我已完成扫码付款，自动领码</button>
+        <div class="pro-msg" id="proClaimMsg"></div>
+      </div>
+      <div class="pro-col">
+        <h4>🔑 四档标准授权</h4>
+        <div class="pro-sub">已有激活码可直接输入，本地校验签名后由云端核销一机一码绑定：</div>
+        <div class="pro-tiers">
+          <div class="pro-tier"><b>⭐ PV7D · Pro 周卡（7 天）</b><span class="price">¥5.9</span></div>
+          <div class="pro-tier"><b>⭐ PV30D · Pro 月卡（30 天）</b><span class="price">¥14.9</span></div>
+          <div class="pro-tier"><b>⭐ PV365D · Pro 年卡（365 天）</b><span class="price">¥39.9</span></div>
+          <div class="pro-tier max"><b>👑 PVMAX · 终身版 MAX（永久）</b><span class="price">¥69.9</span></div>
+        </div>
+        <div class="pro-input-row">
+          <input id="proCodeInput" type="text" placeholder="粘贴激活码，如 PVMAX-XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false">
+          <button class="btn primary" id="btnActivatePro" type="button" style="flex:none">激活授权</button>
+        </div>
+        <div class="pro-msg" id="proActivateMsg"></div>
+      </div>
+    </div>
+    <div class="mfoot"><button class="btn" id="btnDonateClose" type="button">关闭</button></div>
+  </div>
+</div>
+
+<div id="batchMask" role="dialog" aria-modal="true" aria-label="批量导入资源">
+  <div class="mbox">
+    <h3>📦 批量导入资源</h3>
+    <div class="hint" id="batchHint">每行一条网盘分享文本或链接；免费版单次最多 3 条，解锁 Pro 完整版无限制。</div>
+    <textarea id="batchText" class="pro-textarea" placeholder="https://pan.quark.cn/s/xxxx 资源名称A&#10;https://www.alipan.com/s/yyyy 资源名称B&#10;每行一条，自动提取链接与名称"></textarea>
+    <div class="pro-msg" id="batchMsg"></div>
+    <div class="mfoot">
+      <button class="btn primary" id="btnBatchSubmit" type="button">开始批量导入</button>
+      <button class="btn" id="btnBatchClose" type="button">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 自定义上游源配置已移至后台设置页 /settings.html -->
+
 <script>
 /* =========================================================
    盘仓 · 本地查询系统
-   数据来自 data/records.json（由 fetch.py 定时生成）
+   数据来自 data/records.json（由自定义上游源同步或导入生成）
    ========================================================= */
 const PAGE = 150;
 
@@ -510,6 +1098,106 @@ function splitTags(t){
           .split(';').map(x => x.trim()).filter(Boolean);
 }
 
+/* ---------- 无封面智能渐变排版兜底 ---------- */
+const COVER_GRADS = [
+  'linear-gradient(135deg,#6366f1,#8b5cf6)',
+  'linear-gradient(135deg,#3b82f6,#06b6d4)',
+  'linear-gradient(135deg,#10b981,#14b8a6)',
+  'linear-gradient(135deg,#f59e0b,#f97316)',
+  'linear-gradient(135deg,#ec4899,#8b5cf6)',
+  'linear-gradient(135deg,#0ea5e9,#6366f1)',
+  'linear-gradient(135deg,#14b8a6,#3b82f6)',
+  'linear-gradient(135deg,#f43f5e,#fb923c)',
+  'linear-gradient(135deg,#8b5cf6,#3b82f6)',
+  'linear-gradient(135deg,#22c55e,#0ea5e9)',
+  'linear-gradient(135deg,#a855f7,#ec4899)',
+  'linear-gradient(135deg,#64748b,#334155)',
+];
+/* 按板块名稳定映射渐变，同板块风格一致 */
+function coverGrad(board){
+  const s = String(board || '未分类');
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return COVER_GRADS[h % COVER_GRADS.length];
+}
+/* 剥离标题开头的【】/[]/《》等标签前缀与分隔符号，取核心标题 */
+function coreTitle(name){
+  let s = String(name || '').trim();
+  let prev;
+  do{
+    prev = s;
+    s = s.replace(/^[【\[《〈「『（(][^】\]》〉」』）)]{0,30}[】\]》〉」』）)]\s*/, '');
+  }while(s !== prev && s.length);
+  s = s.replace(/^[《〈「『\s\-—·•:：,，、|/\\]+/, '');
+  return s || '盘仓';
+}
+/* 以「完整字 / 完整英文单词」为最小单位切词，保留空格作为换行断点 */
+function coverTokens(s){
+  return s.match(/[A-Za-z0-9]+(?:[._+-][A-Za-z0-9]+)*|\s+|[\s\S]/gu) || [];
+}
+function tokUnits(t){
+  if (/^[A-Za-z0-9]/.test(t)) return t.length * 0.56;
+  if (/^\s+$/.test(t)) return 0.35;
+  return 1;
+}
+function joinLine(arr){
+  return arr.join('').replace(/\s+/g, ' ').trim();
+}
+/* 返回 {text, fs}：列表小图 2~4 个完整字；卡片大图最多两行、8~12 个完整字，字号自适应 */
+function coverText(name, compact){
+  const raw = coverTokens(coreTitle(name));
+  const tk = raw.filter(t => !/^\s+$/.test(t));
+  if (!tk.length) return { text: '盘仓', fs: compact ? 14 : 34 };
+  if (compact){
+    const pick = []; let w = 0;
+    for (const t of tk){
+      const u = tokUnits(t);
+      if (pick.length >= 4 || (pick.length && w + u > 2.8)) break;
+      pick.push(t); w += u;
+    }
+    const text = pick.join('');
+    const fs = Math.max(9, Math.min(15, Math.floor(42 / Math.max(w, 1))));
+    return { text, fs };
+  }
+  // 卡片：在完整词边界取 8~12 个视觉字宽，保留空格用于自然断行
+  const pick = []; let w = 0;
+  for (const t of raw){
+    const u = tokUnits(t);
+    if (w + u > 12 && pick.length) break;
+    pick.push(t); w += u;
+    if (w >= 11.5) break;
+  }
+  // 优先在空格/标点处拆行，其次选最均衡断点；单行不超过 7.2 个视觉字宽
+  let best = -1, bestScore = Infinity, acc = 0;
+  if (w > 5.5 && pick.length > 3){
+    for (let i = 1; i < pick.length; i++){
+      acc += tokUnits(pick[i - 1]);
+      const rest = w - acc;
+      if (acc > 7.2 || rest > 7.2) continue;
+      const isSep = /^\s+$/.test(pick[i - 1]) || /^[，,、·/|：:；;]$/.test(pick[i]);
+      const score = Math.abs(acc - rest) - (isSep ? 3 : 0);
+      if (score < bestScore){ bestScore = score; best = i; }
+    }
+  }
+  let line1 = '', line2 = '', w1 = 0, w2 = 0;
+  if (best > 0){
+    line1 = joinLine(pick.slice(0, best));
+    line2 = joinLine(pick.slice(best));
+    w1 = pick.slice(0, best).reduce((a, t) => a + tokUnits(t), 0);
+    w2 = pick.slice(best).reduce((a, t) => a + tokUnits(t), 0);
+  }
+  if (!line2){ line1 = joinLine(pick); w1 = w; }
+  const maxU = Math.max(w1, w2, 1);
+  const fs = Math.round(Math.max(18, Math.min(38, 220 / maxU)));
+  return { text: line2 ? line1 + '\n' + line2 : line1, fs };
+}
+function coverWords(name, compact){ return coverText(name, compact).text; }
+function coverFallback(r, compact){
+  const c = coverText(r.n, compact);
+  return '<div class="cov-art" style="background:' + coverGrad(r.b) + '" title="无封面 · 智能排版封面">'
+       + '<span class="cov-word" style="font-size:' + c.fs + 'px">' + esc(c.text) + '</span></div>';
+}
+
 /* ---------- 版本徽标 + GitHub 对比（学 DockerBuddy：有新版变绿） ---------- */
 const GH_API = 'https://api.github.com/repos/rachavip/PanVault/releases/latest';
 function cmpVer(a, b){
@@ -524,23 +1212,203 @@ function cmpVer(a, b){
 }
 async function checkVersion(){
   const tag = $('verTag');
+  let lv = '';
+  // 本地版本号先独立显示，不能被 GitHub 网络状态拖住。
   try{
-    const [rLocal, rGh] = await Promise.all([
-      fetch('version.json?t=' + Date.now()).then(r => r.ok ? r.json() : null).catch(() => null),
-      fetch(GH_API, { headers: { 'Accept': 'application/vnd.github+json' } }).then(r => r.ok ? r.json() : null).catch(() => null)
-    ]);
-    const lv = rLocal && rLocal.version ? rLocal.version : '0.0.0';
+    const r = await fetch('version.json?t=' + Date.now(), {cache:'no-store'});
+    const info = r.ok ? await r.json() : null;
+    if (!info || !info.version) throw new Error('local version missing');
+    lv = info.version;
     tag.textContent = 'v' + lv;
-    tag.title = '当前版本 v' + lv + ' · GitHub: ' + (rGh && rGh.tag_name ? rGh.tag_name : '无法连接');
+    tag.title = '当前版本 v' + lv + ' · GitHub 更新检查中';
+  }catch(e){
+    tag.textContent = 'v—';
+    tag.title = '本地版本信息读取失败';
+    return;
+  }
+
+  // GitHub 只负责检查新版，5 秒超时，失败时保留已经显示的本地版本。
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 5000);
+  try{
+    const r = await fetch(GH_API, {
+      headers:{'Accept':'application/vnd.github+json'}, signal:ctrl.signal
+    });
+    const rGh = r.ok ? await r.json() : null;
+    tag.title = '当前版本 v' + lv + ' · GitHub: '
+      + (rGh && rGh.tag_name ? rGh.tag_name : '无法连接');
     if (rGh && rGh.tag_name && cmpVer(rGh.tag_name, lv) > 0){
       tag.classList.add('has-update');
       tag.title = '⚠ GitHub 已有新版 ' + rGh.tag_name + '（当前 v' + lv + '）· docker compose pull && docker compose up -d 升级';
     }
   }catch(e){
-    tag.textContent = 'v—';
-    tag.title = '版本信息读取失败';
+    tag.title = '当前版本 v' + lv + ' · GitHub: 无法连接';
+  }finally{
+    clearTimeout(timer);
   }
 }
+
+/* ---------- v3.2.0 一机一码 · 授权状态与自动领码 ---------- */
+let PRO = null;
+function setProMsg(id, text, cls){
+  const el = $(id);
+  if (!el) return;
+  el.textContent = text || '';
+  el.className = 'pro-msg' + (cls ? ' ' + cls : '');
+}
+function updateProBadge(st){
+  const b = $('proBadge');
+  if (!b) return;
+  b.classList.remove('is-pro', 'is-max');
+  document.body.classList.toggle('pro-active', !!(st && st.active));
+  const hint = $('batchHint');
+  if (hint) hint.textContent = (st && st.active)
+    ? '每行一条网盘分享文本或链接；Pro 完整版已解锁，批量导入无条数上限。'
+    : '每行一条网盘分享文本或链接；免费版单次最多 3 条，解锁 Pro 完整版无限制。';
+  if (!st || !st.active){
+    b.textContent = '☕ 赞赏解锁完整版';
+    b.title = '查看赞赏支持与四档标准授权';
+    return;
+  }
+  if (st.tier === 'PVMAX'){
+    b.textContent = '👑 终身版 MAX';
+    b.classList.add('is-max');
+    b.title = '终身版 MAX 已绑定本机 · ' + st.machine_id;
+  }else{
+    b.textContent = '⭐ Pro 完整版 · 剩 ' + (st.days_left || 0) + ' 天';
+    b.classList.add('is-pro');
+    b.title = st.tier_label + ' · 到期 ' + (st.expires_at || '').slice(0, 10) + ' · ' + st.machine_id;
+  }
+}
+async function loadProStatus(){
+  try{
+    const r = await fetch('/api/pro-status', {cache:'no-store'});
+    if (!r.ok) return;
+    const st = await r.json();
+    PRO = st;
+    if (st && st.machine_id) $('proDeviceCode').textContent = st.machine_id;
+    updateProBadge(st);
+    const ps = $('proStatus');
+    if (st && st.active){
+      ps.style.display = 'block';
+      ps.textContent = '已激活：' + st.tier_label + ' · 绑定设备 ' + st.machine_id
+        + (st.expires_at ? ' · 到期 ' + st.expires_at.slice(0, 10) : ' · 永久有效');
+    }else{
+      ps.style.display = 'none';
+    }
+  }catch(e){ /* 授权服务异常时保持免费版显示 */ }
+}
+async function activatePro(code){
+  const msgId = 'proActivateMsg';
+  code = (code || '').trim().toUpperCase();
+  if (!code){ setProMsg(msgId, '请先输入激活码', 'err'); return; }
+  setProMsg(msgId, '正在校验卡密并由云端核销一机一码绑定…', '');
+  try{
+    const r = await fetch('/api/activate-pro', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({code})
+    });
+    const d = await r.json();
+    if (d.ok){
+      setProMsg(msgId, d.message || '激活成功！', 'ok');
+      await loadProStatus();
+      setTimeout(() => location.reload(), 1500);
+    }else{
+      setProMsg(msgId, d.message || '激活失败', 'err');
+    }
+  }catch(e){ setProMsg(msgId, '激活请求失败：' + e, 'err'); }
+}
+async function claimCode(){
+  const btn = $('btnClaimCode');
+  const url = "https://" + "panvault-pay" + ".pages.dev/api/claim";
+  btn.disabled = true;
+  for (let i = 1; i <= 6; i++){
+    setProMsg('proClaimMsg', '正在查询付款结果（第 ' + i + '/6 次，每 2.5 秒一次）…', '');
+    try{
+      const r = await fetch(url, {cache:'no-store'});
+      if (r.ok){
+        const d = await r.json();
+        const code = d.code || (d.data && d.data.code) || '';
+        if (code){
+          setProMsg('proClaimMsg', '已领到激活码 ' + code + '，正在自动绑定本机…', 'ok');
+          $('proCodeInput').value = code;
+          btn.disabled = false;
+          await activatePro(code);
+          return;
+        }
+      }
+    }catch(e){ /* 单次查询失败继续轮询 */ }
+    if (i < 6) await new Promise(res => setTimeout(res, 2500));
+  }
+  btn.disabled = false;
+  setProMsg('proClaimMsg', '15 秒内未查到付款记录，请确认扫码付款完成后再点一次；或直接输入已有激活码。', 'err');
+}
+const PRO_PRIVILEGE = {
+  r2_backup: '☁️ <b>Cloudflare R2 云端备份与恢复</b>：立即上传备份、从云端恢复、定时自动同步均为 Pro 完整版特权，赞赏解锁后即可使用。',
+  r2_restore: '☁️ <b>Cloudflare R2 云端备份与恢复</b>：立即上传备份、从云端恢复、定时自动同步均为 Pro 完整版特权，赞赏解锁后即可使用。',
+  r2_auto: '☁️ <b>定时自动云端备份</b>：同步完成后每天约 03:05 自动备份到云端（仅备份、绝不自动恢复），属 Pro 完整版特权。',
+  batch_import: '📦 <b>批量导入与加密合集导出</b>：免费版单次最多 3 条，解锁 Pro 完整版后可无限制批量导入并导出加密合集包。',
+  export_encrypted: '📦 <b>导出加密合集包</b>：将清单与编辑层加密打包为 .pvenv（密码 PanVault_v3），属 Pro 完整版特权。',
+  full_check: '🔗 <b>全库链接批量有效性巡检</b>：免费版单次最多检测 5 条，解锁 Pro 完整版后可无限制全库巡检。',
+};
+function openDonate(feature){
+  const el = $('proPrivilege');
+  if (el){
+    if (feature && PRO_PRIVILEGE[feature]){
+      el.innerHTML = '🔒 ' + PRO_PRIVILEGE[feature];
+      el.style.display = 'block';
+    }else{
+      el.innerHTML = '';
+      el.style.display = 'none';
+    }
+  }
+  loadProStatus();
+  $('donateMask').classList.add('show');
+}
+function proGuard(feature, cb){
+  if (PRO && PRO.active) return true;
+  openDonate(feature);
+  return false;
+}
+function maybeDailyDonateTip(){
+  const d = new Date();
+  const key = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  try{
+    if (localStorage.getItem('panvault_donate_tip_day') === key) return;
+    localStorage.setItem('panvault_donate_tip_day', key);
+  }catch(e){}
+  if (!(PRO && PRO.active)) openDonate();
+}
+(function initProUI(){
+  const mask = $('donateMask');
+  const badge = $('proBadge');
+  if (badge) badge.addEventListener('click', () => openDonate());
+  document.addEventListener('click', e => {
+    const tag = e.target && e.target.closest && e.target.closest('.pro-tag');
+    if (tag && !(PRO && PRO.active)){
+      e.stopPropagation(); e.preventDefault();
+      openDonate(tag.dataset.feature || '');
+    }
+  });
+  const bmask = $('batchMask');
+  const bclose = $('btnBatchClose');
+  if (bclose) bclose.addEventListener('click', () => bmask.classList.remove('show'));
+  if (bmask) bmask.addEventListener('click', e => { if (e.target === bmask) bmask.classList.remove('show'); });
+  const close = $('btnDonateClose');
+  if (close) close.addEventListener('click', () => mask.classList.remove('show'));
+  if (mask) mask.addEventListener('click', e => { if (e.target === mask) mask.classList.remove('show'); });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && mask) mask.classList.remove('show');
+  });
+  const claim = $('btnClaimCode');
+  if (claim) claim.addEventListener('click', claimCode);
+  const act = $('btnActivatePro');
+  if (act) act.addEventListener('click', () => activatePro($('proCodeInput').value));
+  const inp = $('proCodeInput');
+  if (inp) inp.addEventListener('keydown', e => {
+    if (e.key === 'Enter') activatePro(inp.value);
+  });
+})();
 
 /* ---------- 启动 ---------- */
 async function boot(){
@@ -568,7 +1436,8 @@ async function boot(){
       + '每次同步成功后自动重新生成，点这里拿到的永远是最新版';
   }
   $('boot').style.display = 'none';
-  ['top','panel','result'].forEach(id => $(id).style.display = '');
+  ['top','panel','result','sidebar'].forEach(id => $(id).style.display = '');
+  setView(viewMode, false);
   apply();
   if (!DATA.length){
     showFirstRunBanner();
@@ -576,6 +1445,9 @@ async function boot(){
     showStatusBanner();
   }
   checkVersion();
+  await loadProStatus();
+  maybeDailyDonateTip();
+  refreshR2Hint();
 }
 
 /* ---------- 导入还原：备份包（zip 含封面）或纯 Excel 清单 → 按链接去重合并 ---------- */
@@ -596,9 +1468,10 @@ $('importFile').addEventListener('change', () => {
     return;
   }
   const btn = $('btnImport');
+  const lbl = btn.querySelector('.bt');
   btn.disabled = true;
-  const oldTxt = btn.textContent;
-  btn.textContent = '导入中…';
+  const oldTxt = lbl.textContent;
+  lbl.textContent = '导入中…';
   const rd = new FileReader();
   rd.onload = async () => {
     try{
@@ -609,16 +1482,185 @@ $('importFile').addEventListener('change', () => {
       }else{
         alert(j.message || '导入失败');
         btn.disabled = false;
-        btn.textContent = oldTxt;
+        lbl.textContent = oldTxt;
       }
     }catch(e){
       alert('导入请求失败：' + e.message);
       btn.disabled = false;
-      btn.textContent = oldTxt;
+      lbl.textContent = oldTxt;
     }
     $('importFile').value = '';
   };
   rd.readAsDataURL(f);
+});
+
+/* ---------- R2 云端备份 / 恢复（手动按钮） ---------- */
+async function r2Status(){
+  try{
+    const r = await fetch('/api/r2-status', {cache:'no-store'});
+    if (!r.ok) return null;
+    return await r.json();
+  }catch(e){ return null; }
+}
+function fmtLastBackup(lb){
+  if (!lb || !lb.at) return '上次备份：暂无记录';
+  let s = '上次备份：' + lb.at;
+  const extra = [];
+  if (lb.count) extra.push('清单 ' + lb.count + ' 条');
+  if (lb.covers) extra.push('封面 ' + lb.covers + ' 张');
+  if (extra.length) s += '（' + extra.join(' · ') + '）';
+  return s;
+}
+async function refreshR2Hint(){
+  refreshR2Auto();
+  const st = await r2Status();
+  const btn = $('btnR2Backup');
+  const dest = $('cloudDest');
+  const account = $('cloudAccount');
+  const path = $('cloudPath');
+  const lastEl = $('cloudLast');
+  if (!btn) return;
+  if (!st){
+    // 只是这次查询失败，不能误报“未配置”，也不能清掉已显示的上次备份时间。
+    btn.title = '云端状态暂时获取失败，请稍后刷新页面；已有备份不受影响';
+    return;
+  }
+  const guide = $('cloudGuide');
+  if (!st.configured){
+    if (account) account.textContent = '☁ 支持自建 S3 / R2 / B2 云备份';
+    if (path) path.textContent = '';
+    if (lastEl) lastEl.textContent = '';
+    if (guide) guide.style.display = 'block';
+    btn.title = '云端备份未配置：点「配置教程 ?」查看 3 步开通说明（自建 S3 / R2 / B2）';
+    return;
+  }
+  if (guide) guide.style.display = 'none';
+  if (dest && st.destination){
+    const d = st.destination;
+    const isB2 = (d.endpoint || '').includes('backblazeb2.com');
+    const service = isB2 ? 'Backblaze 网站 → Gmail 账户' : 'S3 兼容存储';
+    if (account) account.textContent = '备份位置：' + service;
+    if (path) path.textContent = d.bucket + '/' + d.prefix;
+    dest.title = 'Endpoint：' + d.endpoint;
+  }
+  if (lastEl) lastEl.textContent = fmtLastBackup(st.last_backup);
+  const r = st.remote;
+  if (r && r.exported_at){
+    btn.title = '最近一次云端备份：' + r.exported_at + '（清单 ' + (r.count || 0) + ' 条，封面 ' + (r.covers || 0) + ' 张）';
+  }else if (st.remote_error){
+    btn.title = '云端状态暂时获取失败，请稍后重试；已有云端备份不受影响';
+  }else{
+    btn.title = '云端备份已配置，但还没有备份；点此备份到云端';
+  }
+}
+/* 开源用户云端备份配置教程弹窗（安全判空，DOM 缺失时不影响启动） */
+const cmaskEl = $('cmask');
+const guideBtn = $('btnCloudGuide');
+const guideCloseBtn = $('btnCloudGuideClose');
+if (guideBtn) guideBtn.addEventListener('click', () => { if (cmaskEl) cmaskEl.classList.add('show'); });
+if (guideCloseBtn) guideCloseBtn.addEventListener('click', () => { if (cmaskEl) cmaskEl.classList.remove('show'); });
+if (cmaskEl) cmaskEl.addEventListener('click', e => {
+  if (e.target === cmaskEl) cmaskEl.classList.remove('show');
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && cmaskEl) cmaskEl.classList.remove('show');
+});
+/* Pro 定时自动云端备份开关 */
+async function refreshR2Auto(){
+  try{
+    const r = await fetch('/api/r2-auto', {cache:'no-store'});
+    if (!r.ok) return;
+    const d = await r.json();
+    const s = $('r2AutoState');
+    if (s) s.textContent = d.enabled ? '已开启 · 同步完成后约 03:05 自动备份' : '未开启';
+    const b = $('btnR2Auto');
+    if (b) b.querySelector('.bt').textContent = d.enabled ? '关闭定时自动同步' : '开启定时自动同步';
+  }catch(e){}
+}
+$('btnR2Auto').addEventListener('click', async () => {
+  if (!proGuard('r2_auto')) return;
+  try{
+    const cur = await (await fetch('/api/r2-auto', {cache:'no-store'})).json();
+    const j = await postJSON('/api/r2-auto', {action:'set', enabled: !cur.enabled});
+    alert(j.message || '操作失败');
+    refreshR2Auto();
+  }catch(e){ alert('请求失败：' + e.message); }
+});
+$('btnR2Backup').addEventListener('click', async () => {
+  if (!proGuard('r2_backup')) return;
+  const btn = $('btnR2Backup');
+  const lbl = btn.querySelector('.bt');
+  btn.disabled = true; const old = lbl.textContent; lbl.textContent = '备份中…';
+  try{
+    const j = await postJSON('/api/r2-backup', {});
+    alert(j.message || (j.ok ? '备份完成' : '备份失败'));
+    const lastEl = $('cloudLast');
+    if (j.ok && j.last_backup && lastEl){
+      lastEl.textContent = fmtLastBackup(j.last_backup);
+      btn.title = '最近一次云端备份：' + j.last_backup.at;
+    }
+    refreshR2Hint();
+  }catch(e){ alert('备份请求失败：' + e.message); }
+  btn.disabled = false; lbl.textContent = old;
+});
+$('btnR2Restore').addEventListener('click', async () => {
+  if (!proGuard('r2_restore')) return;
+  if (!confirm('从云端恢复最近一次备份？\n\n· 按网盘链接合并去重：已有的不动，没有的还原\n· 不会删除现有数据\n· 恢复后刷新页面生效')) return;
+  const btn = $('btnR2Restore');
+  const lbl = btn.querySelector('.bt');
+  btn.disabled = true; const old = lbl.textContent; lbl.textContent = '恢复中…';
+  try{
+    const j = await postJSON('/api/r2-restore', {});
+    if (j.ok){ alert(j.message); location.reload(); }
+    else { alert(j.message || '恢复失败'); }
+  }catch(e){ alert('恢复请求失败：' + e.message); }
+  btn.disabled = false; lbl.textContent = old;
+});
+
+/* ---------- Pro 批量导入与加密合集导出 ---------- */
+function parseBatchLines(text){
+  return (text || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean).map(line => {
+    const m = line.match(/https?:\/\/[^\s]+/i);
+    if (!m) return { bad: line };
+    const u = m[0].replace(/[),，。；;]+$/, '');
+    const n = (line.slice(0, m.index) + ' ' + line.slice(m.index + m[0].length)).trim();
+    return { u, n: n.slice(0, 120) };
+  });
+}
+$('btnBatchImport').addEventListener('click', () => {
+  if (!proGuard('batch_import')) return;
+  $('batchMsg').textContent = '';
+  $('batchMask').classList.add('show');
+});
+$('btnExportEncrypted').addEventListener('click', async () => {
+  if (!proGuard('export_encrypted')) return;
+  try{
+    const j = await postJSON('/api/export-encrypted', {});
+    if (j.ok && j.url) location.href = j.url;
+    else alert(j.message || '导出失败');
+  }catch(e){ alert('导出请求失败：' + e.message); }
+});
+$('btnBatchSubmit').addEventListener('click', async () => {
+  const items = parseBatchLines($('batchText').value).filter(x => x.u);
+  const msg = $('batchMsg');
+  if (!items.length){ msg.textContent = '请至少输入一条有效的 http(s) 链接'; msg.className = 'pro-msg err'; return; }
+  if (!(PRO && PRO.active) && items.length > 3){
+    openDonate('batch_import');
+    msg.textContent = '免费版单次最多 3 条（当前 ' + items.length + ' 条），解锁 Pro 完整版可无限制批量导入';
+    msg.className = 'pro-msg err';
+    return;
+  }
+  const btn = $('btnBatchSubmit');
+  btn.disabled = true;
+  msg.textContent = '正在导入 ' + items.length + ' 条…';
+  msg.className = 'pro-msg';
+  try{
+    const j = await postJSON('/api/batch-import', { items });
+    msg.textContent = j.message || '导入完成';
+    msg.className = j.ok ? 'pro-msg ok' : 'pro-msg err';
+    if (j.ok && !(j.failed && j.failed.length)) setTimeout(() => location.reload(), 1200);
+  }catch(e){ msg.textContent = '导入请求失败：' + e.message; msg.className = 'pro-msg err'; }
+  btn.disabled = false;
 });
 
 /* 首次部署/空库：引导完成授权抓取 */
@@ -629,27 +1671,23 @@ function showFirstRunBanner(){
   div.className = 'banner warn';
   div.innerHTML =
     '<b>还没有数据</b>' +
-    '<span>点右上角「<b>一键同步全部</b>」→ 金山1 会给出 WPS 授权链接（手机/电脑浏览器确认登录），' +
-    '飞书1 直接抓取 → 数据自动合并入库（约 3~5 分钟，12000+ 条 + 封面），' +
-    '之后每 6 小时自动同步</span>';
+    '<span>请先把 <code>data/sources.example.json</code> 复制为 ' +
+    '<code>data/sources.json</code>，填入你自己的上游地址并启用，' +
+    '再点「<b>同步上游源</b>」；也可用「导入还原」载入本地备份</span>';
   wrap.insertBefore(div, wrap.firstChild);
 }
 
-/* ---------- 状态横幅：凭证失效 / 抓取失败 ---------- */
+/* ---------- 状态横幅：未配置上游源 / 抓取失败 ---------- */
 function showStatusBanner(){
   if (!STATUS || STATUS.kind === 'ok') return;
   const wrap = $('result');
   const div = document.createElement('div');
   div.className = 'banner ' + (STATUS.kind === 'auth_required' ? 'warn' : 'errb');
-  if (STATUS.kind === 'auth_required'){
+  if (STATUS.kind === 'no_source'){
     div.innerHTML =
-      '<b>WPS 凭证已过期，自动抓取已暂停</b>' +
-      '<span>页面显示的是上次成功抓取的数据' +
-        (META && META.fetched_at ? '（' + esc(META.fetched_at) + '）' : '') +
-      '</span>' +
-      '<span class="act">用手机扫码登录一次即可恢复，扫完会自动继续抓取 —— ' +
-        '<button class="btn primary" id="btnLogin" style="margin-left:6px;padding:5px 14px">扫码登录</button>' +
-      '</span>' +
+      '<b>尚未配置自定义上游源</b>' +
+      '<span>请把 <code>data/sources.example.json</code> 复制为 ' +
+        '<code>data/sources.json</code>，填入你自己的上游地址并启用</span>' +
       '<span class="tm">' + esc(STATUS.time || '') + '</span>';
   }else{
     div.innerHTML =
@@ -691,10 +1729,11 @@ function initUI(){
   sm += ' · 更新于 <b>' + esc(stamp) + '</b>';
   el.innerHTML = sm;
 
-  // 网盘下拉
+  // 网盘下拉（幂等重算：先清掉旧选项，只保留「全部网盘」）
   const pc = new Map();
   DATA.forEach(r => { const p = r.p || '未标注'; pc.set(p, (pc.get(p) || 0) + 1); });
   const fp = $('fp');
+  [...fp.options].slice(1).forEach(o => o.remove());
   [...pc.entries()].sort((a,b)=>b[1]-a[1]).forEach(([k,v])=>{
     const o = document.createElement('option');
     o.value = k; o.textContent = k + '（' + v + '）';
@@ -709,6 +1748,7 @@ function initUI(){
     const b = r.b || '未分类'; bc.set(b, (bc.get(b) || 0) + 1);
   });
   const chips = $('chips');
+  chips.innerHTML = '';
   const all = document.createElement('div');
   all.className = 'chip on'; all.dataset.b = ''; all.dataset.src = '';
   all.innerHTML = '全部板块<span class="c">' + DATA.length + '</span>';
@@ -785,15 +1825,68 @@ function apply(){
 }
 
 /* ---------- 渲染 ---------- */
+/* 列表 / 卡片双视图状态：未手动切换过时默认首屏卡片视图，切换后写入 localStorage 保留 */
+let viewMode = 'card';
+try{ const v = localStorage.getItem('panvault_view'); if (v === 'card' || v === 'list') viewMode = v; }catch(e){}
+function setView(mode, persist = true){
+  viewMode = mode;
+  if (persist){ try{ localStorage.setItem('panvault_view', mode); }catch(e){} }
+  $('viewListBtn').classList.toggle('active', mode === 'list');
+  $('viewCardBtn').classList.toggle('active', mode === 'card');
+  $('tableView').style.display = mode === 'list' ? '' : 'none';
+  $('cardView').style.display = mode === 'card' ? '' : 'none';
+}
+$('viewListBtn').addEventListener('click', () => setView('list'));
+$('viewCardBtn').addEventListener('click', () => setView('card'));
+/* 双击卡片触发 openEdit（与列表双击 # 序号一致） */
+$('cardView').addEventListener('dblclick', e => {
+  if (e.target.closest('a')) return;
+  const c = e.target.closest('.res-card');
+  if (c && c.dataset.u) openEdit(c.dataset.u);
+});
+
+/* 卡片视图渲染：16:9 封面 + 网盘徽章 + 名称/简介/标签/板块/打开 */
+function renderCards(slice, kw, SRC){
+  const html = slice.map(r => {
+    const pc = platClass(r.p);
+    const isNew = r.src === '最近更新';
+    const cov = r.cov_path
+      ? '<img src="' + esc(r.cov_path) + '" alt="封面" loading="lazy" '
+        + 'onclick="showCover(this.src)" title="点击放大">'
+      : coverFallback(r, false);
+    const platBadge = '<span class="rc-plat' + (pc ? ' ' + pc : '') + '">' + esc(r.p || '未标注') + '</span>';
+    const title = (isNew ? '<span class="nw">最近更新</span>' : '') + hi(r.n || '-', kw);
+    const desc = r.s ? '<div class="rc-desc">' + esc(r.s) + '</div>' : '<div class="rc-desc"></div>';
+    const tags = splitTags(r.t).slice(0, 4).map(t =>
+      '<em title="' + esc(t) + '">' + hi(t, kw) + '</em>').join('');
+    const open = r.u
+      ? '<span><a class="rc-open" href="' + esc(r.u) + '" target="_blank" rel="noopener noreferrer">打开</a>'
+        + ckBadge(r.u) + '</span>'
+      : '';
+    return '<article class="res-card" data-u="' + esc(r.u || '') + '" title="双击卡片编辑资源">'
+      + '<div class="rc-cover">' + cov + platBadge + '</div>'
+      + '<div class="rc-body">'
+      + '<div class="rc-title">' + title + '</div>'
+      + desc
+      + '<div class="rc-tags">' + tags + '</div>'
+      + '<div class="rc-foot"><span class="rc-board" title="' + esc(r.b || '-') + '">'
+      + esc(r.b || '-') + '</span>' + open + '</div>'
+      + '</div></article>';
+  }).join('');
+  $('cardView').insertAdjacentHTML('beforeend', html);
+}
+
 function render(reset){
   const tb = $('tb');
   const kw = $('q').value.trim().toLowerCase();
 
-  if (reset){ tb.innerHTML = ''; shown = 0; }
+  if (reset){ tb.innerHTML = ''; $('cardView').innerHTML = ''; shown = 0; }
 
   if (!filtered.length){
     tb.innerHTML = '<tr><td colspan="7" class="empty">' +
       '<div class="big">没有匹配的资源</div>换个关键词或清空筛选试试</td></tr>';
+    $('cardView').innerHTML = '<div class="empty" style="grid-column:1/-1">' +
+      '<div class="big">没有匹配的资源</div>换个关键词或清空筛选试试</div>';
     $('cnt').textContent = '0';
     $('cntHint').textContent = '共 ' + DATA.length.toLocaleString() + ' 条';
     $('more').style.display = 'none';
@@ -801,12 +1894,12 @@ function render(reset){
   }
 
   const slice = filtered.slice(shown, shown + PAGE);
-  // 上游来源 → 行底色 / 角标颜色（与顶栏同步按钮颜色一一对应）
+  // 上游来源 → 行首细竖条 / 角标颜色（与同步按钮颜色一一对应）
   const SRC = {
-    '最近更新': {cls: 'src-ks1', tag: 'c-ks1', label: '金山1'},
-    '金山1':    {cls: 'src-ks1', tag: 'c-ks1', label: '金山1'},
-    '飞书1':    {cls: 'src-fs1', tag: 'c-fs1', label: '飞书1'},
-    '金山2':    {cls: 'src-ks2', tag: 'c-ks2', label: '金山2'},
+    '最近更新':       {cls: 'src-u1', tag: 'c-u1', label: '自定义上游源'},
+    '自定义上游源 1': {cls: 'src-u1', tag: 'c-u1', label: '自定义上游源 1'},
+    '自定义上游源 2': {cls: 'src-u2', tag: 'c-u2', label: '自定义上游源 2'},
+    '自定义上游源 3': {cls: 'src-u3', tag: 'c-u3', label: '自定义上游源 3'},
     '手动添加': {cls: 'src-man', tag: 'c-man', label: '手动'},
     '电报1':    {cls: 'src-tg',  tag: 'c-tg',  label: '电报1'},
   };
@@ -814,19 +1907,19 @@ function render(reset){
     const idx = shown + i + 1;
     const pc = platClass(r.p);
     const isNew = r.src === '最近更新';
-    const sc = SRC[r.src] || null;   // 未知来源不显示徽章（不再兜底成金山1）
+    const sc = SRC[r.src] || null;   // 未知来源不显示徽章
     const rowCls = (isNew ? 'isnew ' : '') + (sc ? sc.cls : '');
-    // 「最近更新」带橙色角标+日期+简介；其他源带来源小角标
+    // 「最近更新」带角标+日期+简介；其他源带来源小角标
     const tag = (isNew ? '<span class="nw">最近更新</span>' : '') +
                 (isNew && r.d ? '<span class="dt">' + esc(r.d) + '</span>' : '') +
                 (sc && sc.label && r.src !== '最近更新'
                   ? '<span class="srctag ' + sc.tag + '">' + sc.label + '</span>' : '');
     const desc = r.s ? '<div class="sm">' + esc(r.s) + '</div>' : '';
-    // 封面：只有「最近更新」的条目有（上游带封面字段），点击放大
+    // 封面：有图显示缩略图，无图按板块生成渐变排版封面
     const cov = r.cov_path
       ? '<img src="' + esc(r.cov_path) + '" alt="封面" loading="lazy" '
         + 'onclick="showCover(this.src)" title="点击放大">'
-      : '<span class="noc">无</span>';
+      : coverFallback(r, true);
     return '<tr' + (rowCls ? ' class="' + rowCls.trim() + '"' : '') + '>' +
       '<td class="no' + (r.u ? ' editable' : '') + '"' + (r.u
           ? ' data-u="' + esc(r.u) + '" ondblclick="openEdit(this.dataset.u)"'
@@ -844,6 +1937,7 @@ function render(reset){
   }).join('');
 
   tb.insertAdjacentHTML('beforeend', html);
+  renderCards(slice, kw, SRC);
   shown += slice.length;
 
   $('cnt').textContent = filtered.length.toLocaleString();
@@ -862,6 +1956,25 @@ $('q').addEventListener('input', () => {
 $('q').addEventListener('keydown', e => {
   if (e.key === 'Enter'){ clearTimeout(timer); apply(); }
 });
+/* 右手操作区全局快捷键：Ctrl+K（或 /）聚焦并全选搜索，Esc 清空或失焦 */
+document.addEventListener('keydown', e => {
+  const q = $('q');
+  if (!q) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k'){
+    e.preventDefault(); q.focus(); q.select(); return;
+  }
+  const ae = document.activeElement;
+  const tag = ae ? (ae.tagName || '').toUpperCase() : '';
+  const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+                 || (ae && ae.isContentEditable);
+  if (e.key === '/' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey){
+    e.preventDefault(); q.focus(); q.select(); return;
+  }
+  if (e.key === 'Escape' && ae === q){
+    if (q.value){ q.value = ''; clearTimeout(timer); apply(); }
+    else q.blur();
+  }
+});
 $('fp').addEventListener('change', apply);
 $('fck').addEventListener('change', apply);
 $('sort').addEventListener('change', apply);
@@ -874,33 +1987,79 @@ $('btnReset').addEventListener('click', () => {
   document.querySelectorAll('#chips .chip').forEach((c,i) => c.classList.toggle('on', i === 0));
   apply();
 });
-/* ---------- 同步上游：多源，真正联网重抓 ---------- */
-const SYNC_BTNS = {
-  kingshan1: $('btnSyncKS'),
-  feishu1:   $('btnSyncFS'),
-  kingshan2: $('btnSyncKS2'),
-  all:       $('btnSyncAll'),
-};
-const SYNC_LABEL = {
-  kingshan1: '同步上游（金山1）',
-  feishu1:   '同步上游（飞书1）',
-  kingshan2: '同步上游（金山2）',
-  all:       '一键同步全部',
-};
+/* 「更多 ▾」下拉菜单：仅控制显隐，菜单内原有按钮与事件全部保留 */
+function closeMoreMenu(){
+  $('moreMenu').style.display = 'none';
+  $('btnMoreMenu').setAttribute('aria-expanded', 'false');
+}
+$('btnMoreMenu').addEventListener('click', e => {
+  e.stopPropagation();
+  const open = $('moreMenu').style.display === 'none';
+  $('moreMenu').style.display = open ? 'flex' : 'none';
+  $('btnMoreMenu').setAttribute('aria-expanded', open ? 'true' : 'false');
+});
+$('moreMenu').addEventListener('click', () => setTimeout(closeMoreMenu, 0));
+document.addEventListener('click', e => {
+  if (!e.target.closest('#moreMenuWrap')) closeMoreMenu();
+});
+/* ---------- 同步上游：主按钮=单源同步（第1个启用源）；「更多」菜单=其余源各自单源；「一键同步全部」=全量 ---------- */
 let syncTimer = null;
-let quotaBlocked = false;   /* 今天已确认金山接口配额用尽：首次点击只提示，再点强制同步 */
+let SRC_BTNS = {};        /* 源 id → 触发按钮（主按钮或「更多」菜单项），动态登记 */
+let primarySrcId = null;  /* 第 1 个启用源的 id（主按钮只同步它） */
+const SYNC_BTN_MAIN = $('btnSyncUpstream');
+const SYNC_BTN_ALL  = $('btnSyncAll');
+
+function enabledSources(){ return SOURCES.filter(x => x.enabled); }
+function srcLabel(sid){
+  const s = SOURCES.find(x => x.id === sid);
+  return s ? (s.name || sid) : sid;
+}
+/* 顶栏胶囊/提示里显示的同步对象名 */
+function syncSrcName(src){
+  if (src === 'all') return '一键同步全部';
+  if (src === 'recent') return '自动同步';
+  return srcLabel(src);
+}
+/* 按 data/sources.json 渲染同步 UI：主按钮文字 + 「更多」菜单动态源列表 */
+function renderSyncUI(){
+  const en = enabledSources();
+  primarySrcId = en.length ? en[0].id : null;
+  SRC_BTNS = {};
+  /* 主按钮：只同步第 1 个启用源 */
+  SYNC_BTN_MAIN.querySelector('.bt').textContent = en.length
+    ? '同步上游（' + (en[0].name || en[0].id) + '）'
+    : '同步上游（未配置）';
+  SYNC_BTN_MAIN.title = en.length
+    ? '只同步第 1 个启用的上游源：' + (en[0].name || en[0].id) + '（源在后台设置页 /settings 管理）'
+    : '尚未配置上游源：请到后台设置页 /settings 添加';
+  if (primarySrcId) SRC_BTNS[primarySrcId] = SYNC_BTN_MAIN;
+  /* 「更多」菜单：第 2 个起的启用源，各自单源同步（绿色状态圆点 u2） */
+  const box = $('srcMenuItems');
+  box.innerHTML = en.slice(1).map(s =>
+    '<button class="btn u2" type="button" data-sync-src="' + esc(s.id || '') + '"' +
+    ' title="单独同步：' + esc(s.name || s.id || '') + '"><span class="bt">同步上游（' +
+    esc(s.name || s.id || '') + '）</span></button>').join('');
+  en.slice(1).forEach(s => {
+    const b = box.querySelector('[data-sync-src="' + esc(s.id || '') + '"]');
+    if (b) SRC_BTNS[s.id] = b;
+  });
+}
 
 function setSyncBusy(busy, src){
-  /* busy 时只有真正在同步的那个源按钮显示「同步中…」，
-     其余按钮只置灰、保留原名——避免误以为所有源都在同步。
-     src=all → 四个都算；src=recent（自动轻量）→ 都不标，只置灰 */
-  Object.entries(SYNC_BTNS).forEach(([k, b]) => {
+  /* busy 时只有真正在同步的源按钮显示「同步中…」，
+     其余按钮只置灰、保留原名；src=all → 主按钮和全部菜单项都标同步中 */
+  Object.entries(SRC_BTNS).forEach(([k, b]) => {
     const showRunning = !!busy && !!src && (src === 'all' || src === k);
-    b.textContent = showRunning ? '同步中…' : SYNC_LABEL[k];
+    b.querySelector('.bt').textContent = showRunning
+      ? '同步中…'
+      : '同步上游（' + srcLabel(k) + '）';
     b.disabled = !!busy;
     b.style.opacity = busy ? .65 : 1;
     b.style.cursor = busy ? 'progress' : 'pointer';
   });
+  SYNC_BTN_ALL.disabled = !!busy;
+  SYNC_BTN_ALL.style.opacity = busy ? .65 : 1;
+  SYNC_BTN_ALL.style.cursor = busy ? 'progress' : 'pointer';
 }
 
 function showSyncToast(msg, kind){
@@ -931,43 +2090,32 @@ function fmtElapsed(sec){
 function fmtClock(ts){
   try{ return new Date(ts * 1000).toLocaleTimeString('zh-CN', {hour12:false}); }catch(e){ return ''; }
 }
-const SYNC_TIP = '自动同步策略：每天只拉「最近更新」（唯一活跃源，最省配额），' +
-  '每 7 天自动刷一次资料归档；飞书1/金山2 已停更不再自动拉';
-/* 各同步源的中文名（胶囊与按钮提示用） */
-const SYNC_SRC_NAME = {
-  all:       '全量同步',
-  recent:    '轻量同步（仅最近更新）',
-  kingshan1: '金山1 同步',
-  kingshan2: '金山2 同步',
-  feishu1:   '飞书1 同步',
-};
+const SYNC_TIP = '自动同步策略：仅在东八区（北京时间）每天凌晨 03:00 自动执行一次；同步结束后约 03:05 自动备份到云端；重启或刷新页面不会额外触发同步';
+/* 各同步源的显示名（胶囊与提示用）：见上方 syncSrcName()，按 sources.json 动态取名 */
 function setSyncStat(s){
   const el = $('syncStat');
   if (!el) return;
   const fullTxt = (typeof s.full_days === 'number')
-    ? '；距上次资料归档全量 ' + s.full_days + ' 天' + (s.full_days >= 7 ? '（已到期，下轮自动刷归档）' : '')
+    ? '；距上次完整同步 ' + s.full_days + ' 天'
     : '';
-  if (s && (s.running || s.phase === 'login')){
+  if (s && s.running){
     el.style.display = '';
     el.className = 'sync-stat run';
     const usec = s.started ? fmtElapsed(Date.now() / 1000 - s.started) : '';
-    const sname = s.phase === 'login' ? '等待授权'
-      : (SYNC_SRC_NAME[s.src] || '同步');
-    el.textContent = '⏳ ' + sname + (usec ? ' ' + usec : '');
-    el.title = (s.message || '上游同步进行中，完成后列表自动刷新') +
-      (s.src === 'recent' ? '。这是每天的轻量同步，只拉「最近更新」1~2 个请求，其余时间在下载封面图' : '') +
-      '。' + SYNC_TIP;
+    const sname = syncSrcName(s.src) || '同步';
+    el.textContent = sname + (usec ? ' ' + usec : '');
+    el.title = (s.message || '上游同步进行中，完成后列表自动刷新') + '。' + SYNC_TIP;
   } else if (s && s.phase === 'ok' && s.ended){
     el.style.display = '';
     el.className = 'sync-stat ok';
-    el.textContent = '✅ 上次同步 ' + fmtClock(s.ended);
+    el.textContent = '上次同步 ' + fmtClock(s.ended);
     el.title = (s.message || '同步完成') +
       (s.started ? '（耗时 ' + fmtElapsed(s.ended - s.started) + '）' : '') +
       fullTxt + '。' + SYNC_TIP;
-  } else if (s && (s.phase === 'error' || s.phase === 'auth_required') && s.ended){
+  } else if (s && (s.phase === 'error' || s.phase === 'no_source') && s.ended){
     el.style.display = '';
     el.className = 'sync-stat bad';
-    el.textContent = '⚠ 上次同步异常 ' + fmtClock(s.ended);
+    el.textContent = '上次同步异常 ' + fmtClock(s.ended);
     el.title = (s.message || '同步异常') + '。' + SYNC_TIP;
   } else {
     el.style.display = 'none';
@@ -979,21 +2127,6 @@ async function pollSync(){
     const r = await fetch('/api/sync-status?t=' + Date.now());
     const s = await r.json();
     setSyncStat(s);
-    // 注意：login 阶段 running 也是 true，必须先判 login 再判 running，
-    // 否则授权链接永远被「正在抓取」提示盖住（NAS 实测踩坑）
-    if (s.phase === 'login'){
-      setSyncBusy(true);
-      if (s.login_url){
-        // 容器/远程部署：没有本机浏览器，链接直接给出来，点开确认即可
-        showSyncToast(
-          '📝 打开 <a href="' + esc(s.login_url) + '" target="_blank" rel="noopener" ' +
-          'style="color:#7db4ff;word-break:break-all;text-decoration:underline">WPS 授权页</a>' +
-          ' 并确认登录（手机/电脑都行），成功后自动继续抓取…', 'info');
-      } else {
-        showSyncToast(esc(s.message || '正在获取 WPS 授权链接…'), 'info');
-      }
-      return;
-    }
     if (s.running){
       setSyncBusy(true, s.src);
       showSyncToast(esc(s.message || '正在从上游抓取数据…'), 'info');
@@ -1020,12 +2153,10 @@ async function pollSync(){
       document.querySelectorAll('.banner').forEach(x => x.remove());
       showSyncToast('✓ ' + esc(s.message || '同步完成'), 'ok');
       hideToast(4000);
-    } else if (s.phase === 'auth_required'){
+    } else if (s.phase === 'no_source'){
       setSyncBusy(false);
-      showSyncToast('✗ ' + esc(s.message || '凭证已过期'), 'err');
+      showSyncToast('⚠ ' + esc(s.message || '未配置上游源，请在 data/sources.json 中填入自己的上游地址'), 'info');
       hideToast(12000);
-      // 刷新页面让「扫码登录」横幅出来
-      setTimeout(() => location.reload(), 2500);
     } else {
       setSyncBusy(false);
       showSyncToast('✗ ' + esc(s.message || '同步失败'), 'err');
@@ -1038,39 +2169,51 @@ async function pollSync(){
   }
 }
 
-Object.entries(SYNC_BTNS).forEach(([src, b]) => {
-  b.addEventListener('click', async () => {
-    if (b.disabled) return;
-    /* 今天已确认配额用尽：第一次点击给出提示，再点一次才真正强制同步 */
-    const force = quotaBlocked ? '&force=1' : '';
-    quotaBlocked = false;
-    setSyncBusy(true, src);
-    showSyncToast('已开始同步：' + SYNC_LABEL[src] + '…', 'info');
-    try{
-      const r = await fetch('/api/sync?src=' + src + force + '&t=' + Date.now());
-      const j = await r.json();
-      if (j.quota){
-        quotaBlocked = true;
-        setSyncBusy(false);
-        showSyncToast('⚠ ' + esc(j.message || '今日接口配额已用尽'), 'err');
-        hideToast(15000);
-        return;
-      }
-      if (!j.started && !j.running){
-        setSyncBusy(false);
-        showSyncToast('✗ ' + esc(j.message || '无法启动同步'), 'err');
-        hideToast(6000);
-        return;
-      }
-    }catch(e){
+/* 统一同步入口：src='all' → 全量同步所有启用源；src=<源id> → 只同步该源 */
+async function startSync(src, b){
+  if (b && b.disabled) return;
+  if (!SOURCES.length) await loadSources();
+  if (!enabledSources().length){
+    showSyncToast('⚠ 尚未配置上游源，请到 <a href="/settings.html" target="_blank" style="text-decoration:underline">后台设置页</a> 添加', 'info');
+    return;
+  }
+  setSyncBusy(true, src);
+  showSyncToast('已开始同步：' + esc(syncSrcName(src)) + '…', 'info');
+  try{
+    const r = await fetch('/api/sync?src=' + encodeURIComponent(src) + '&t=' + Date.now());
+    const j = await r.json();
+    if (!j.started && !j.running){
       setSyncBusy(false);
-      showSyncToast('✗ 请求失败：' + esc(e.message), 'err');
+      showSyncToast('✗ ' + esc(j.message || '无法启动同步'), 'err');
       hideToast(6000);
       return;
     }
-    if (syncTimer) clearInterval(syncTimer);
-    syncTimer = setInterval(pollSync, 1200);
-  });
+  }catch(e){
+    setSyncBusy(false);
+    showSyncToast('✗ 请求失败：' + esc(e.message), 'err');
+    hideToast(6000);
+    return;
+  }
+  if (syncTimer) clearInterval(syncTimer);
+  syncTimer = setInterval(pollSync, 1200);
+}
+/* 主按钮：只同步第 1 个启用源，绝不碰其他源 */
+SYNC_BTN_MAIN.addEventListener('click', () => {
+  if (!primarySrcId){
+    showSyncToast('⚠ 尚未配置上游源，请到 <a href="/settings.html" target="_blank" style="text-decoration:underline">后台设置页</a> 添加', 'info');
+    return;
+  }
+  startSync(primarySrcId, SYNC_BTN_MAIN);
+});
+/* 「一键同步全部」：一次性同步所有启用源 */
+SYNC_BTN_ALL.addEventListener('click', () => startSync('all', SYNC_BTN_ALL));
+/* 「更多」菜单的单源项（动态生成，用事件委托绑定） */
+$('srcMenuItems').addEventListener('click', e => {
+  const b = e.target.closest('[data-sync-src]');
+  if (b){
+    startSync(b.getAttribute('data-sync-src'), b);
+    setTimeout(closeMoreMenu, 0);
+  }
 });
 
 /* 键盘快捷键：/ 聚焦搜索框 */
@@ -1495,10 +2638,61 @@ function openEdit(u){
     $('eCovTip').style.display = 'none';
     $('eCovNone').style.display = 'flex';
   }
+  syncEditCkButtons(r.u || '');
   eMsg('');
   $('emask').classList.add('show');
 }
+function syncEditCkButtons(u){
+  const cur = checkResults[u] ? checkResults[u].s : '';
+  document.querySelectorAll('#eCkPick .ck-opt').forEach(b => {
+    b.classList.toggle('on', b.dataset.s === cur);
+  });
+}
 function closeEdit(){ $('emask').classList.remove('show'); }
+/* 手动判定链接状态：立即写入 checkResults（与批量检测同一份 localStorage）并刷新徽章/筛选 */
+$('eCkPick').addEventListener('click', e => {
+  const b = e.target.closest('.ck-opt');
+  if (!b) return;
+  const u = $('eUrl').value.trim();
+  if (!u) return;
+  const s = b.dataset.s;
+  checkResults[u] = { s: s, t: new Date().toLocaleString() + '（手动标记）' };
+  saveChecks();
+  syncEditCkButtons(u);
+  refreshCheckBadges(u);
+  if ($('fck').value) apply();   /* 顶部正在按状态筛选时，立即隐藏/找回该条 */
+  eMsg('已标记链接状态：' + b.textContent.trim(), 'ok');
+});
+/* 永久删除：后端移除 records.json / SQLite 并写入屏蔽列表，前端无感刷新 */
+$('eDelete').addEventListener('click', async () => {
+  const u = $('eUrl').value.trim();
+  if (!u) return;
+  if (!confirm('确定永久删除这条资源吗？删除后同步上游也不会再重新抓回该死链')) return;
+  const btn = $('eDelete');
+  btn.disabled = true;
+  try{
+    const j = await postJSON('/api/delete-record', { u: u });
+    if (!j.ok){ alert(j.message || '删除失败'); return; }
+    const keepFp = $('fp').value;
+    const onChip = document.querySelector('#chips .chip.on');
+    const keepB = onChip ? (onChip.dataset.b || '') : '';
+    const keepSrc = onChip ? (onChip.dataset.src || '') : '';
+    DATA = DATA.filter(r => (r.u || '').trim() !== u);
+    delete checkResults[u]; saveChecks();
+    if (META && typeof META.total === 'number') META.total = Math.max(0, META.total - 1);
+    initUI();
+    $('fp').value = keepFp;
+    const chip = [...document.querySelectorAll('#chips .chip')]
+      .find(c => (c.dataset.b || '') === keepB && (c.dataset.src || '') === keepSrc);
+    if (chip) chip.classList.add('on');
+    closeEdit();
+    apply();
+  }catch(err){
+    alert('删除请求失败：' + err.message);
+  }finally{
+    btn.disabled = false;
+  }
+});
 $('eCancel').addEventListener('click', closeEdit);
 $('emask').addEventListener('click', e => { if (e.target === $('emask')) closeEdit(); });
 document.addEventListener('keydown', e => {
@@ -1630,9 +2824,16 @@ function refreshCheckBadges(u){
     const a = td.querySelector('a');
     if (a) a.insertAdjacentHTML('afterend', ckBadge(u));
   });
+  document.querySelectorAll('.res-card[data-u]').forEach(c => {
+    if (c.dataset.u !== u) return;
+    const old = c.querySelector('.ck'); if (old) old.remove();
+    const a = c.querySelector('.rc-open');
+    if (a) a.insertAdjacentHTML('afterend', ckBadge(u));
+  });
 }
 $('btnCheck').addEventListener('click', async () => {
   const btn = $('btnCheck');
+  const lbl = btn.querySelector('.bt');
   if (checking){ checkStop = true; return; }   /* 检测中再点 = 停止 */
   /* 收集当前已显示行的链接（去重；只想测更多就先点「加载更多」） */
   const seen = new Set(), us = [];
@@ -1640,9 +2841,14 @@ $('btnCheck').addEventListener('click', async () => {
     const u = td.dataset.u;
     if (u && !seen.has(u)){ seen.add(u); us.push(u); }
   });
-  if (!us.length){ btn.textContent = '当前没有可检测的链接'; setTimeout(() => btn.textContent = '🔗 链接检测', 2500); return; }
+  if (!us.length){ lbl.textContent = '当前没有可检测的链接'; setTimeout(() => lbl.textContent = '链接检测', 2500); return; }
+  let freeCapped = false;
+  if (!(PRO && PRO.active) && us.length > 5){
+    us = us.slice(0, 5);
+    freeCapped = true;
+  }
   checking = true; checkStop = false;
-  btn.textContent = '检测中 0/' + us.length + '（点击停止）';
+  lbl.textContent = '检测中 0/' + us.length + '（点击停止）';
   const stat = { valid: 0, invalid: 0, unknown: 0, fail: 0 };
   let done = 0, i = 0;
   const one = async u => {
@@ -1653,17 +2859,18 @@ $('btnCheck').addEventListener('click', async () => {
     }catch(e){ stat.fail++; }
     done++;
     refreshCheckBadges(u);
-    btn.textContent = '检测中 ' + done + '/' + us.length + (checkStop ? '（停止中…）' : '（点击停止）');
+    lbl.textContent = '检测中 ' + done + '/' + us.length + (checkStop ? '（停止中…）' : '（点击停止）');
   };
   /* 4 路并发，别把网盘分享页探测太猛 */
   const run = async () => { while (i < us.length && !checkStop){ await one(us[i++]); } };
   await Promise.all([run(), run(), run(), run()]);
   saveChecks();
   checking = false;
-  const summary = '完成 ✅' + stat.valid + ' ❌' + stat.invalid + ' ❓' + stat.unknown +
-                  (stat.fail ? ' ·失败' + stat.fail : '') + (checkStop ? '（已停止）' : '');
-  btn.textContent = summary;
-  setTimeout(() => { if (!checking) btn.textContent = '🔗 链接检测'; }, 5000);
+  const summary = '完成 ' + stat.valid + ' 有效 / ' + stat.invalid + ' 失效 / ' + stat.unknown + ' 待确认' +
+                  (stat.fail ? ' ·失败' + stat.fail : '') + (checkStop ? '（已停止）' : '') +
+                  (freeCapped ? ' · 免费版单次上限 5 条，解锁 Pro 可全库巡检' : '');
+  lbl.textContent = summary;
+  setTimeout(() => { if (!checking) lbl.textContent = '链接检测'; }, 5000);
 });
 
 boot();
@@ -1675,13 +2882,28 @@ boot();
     const r = await fetch('/api/sync-status?t=' + Date.now());
     const s = await r.json();
     setSyncStat(s);
-    if (s.running || s.phase === 'login'){
-      setSyncBusy(true);
+    if (s.running){
+      setSyncBusy(true, s.src);
       if (syncTimer) clearInterval(syncTimer);
       syncTimer = setInterval(pollSync, 1200);
     }
   }catch(e){ /* 状态接口失败不影响页面使用 */ }
 })();
+
+/* =========================================================
+   自定义上游源（主页只读列表）：配置与编辑在后台设置页 /settings.html
+   ========================================================= */
+let SOURCES = [];
+async function loadSources(){
+  try{
+    const r = await fetch('/api/sources?t=' + Date.now(), {cache:'no-store'});
+    const j = await r.json();
+    SOURCES = Array.isArray(j.sources) ? j.sources : [];
+  }catch(e){ SOURCES = []; }
+  renderSyncUI();
+  return SOURCES;
+}
+loadSources();
 </script>
 </body>
 </html>

@@ -33,7 +33,7 @@ import time
 from datetime import datetime
 
 # ---------------- 配置 ----------------
-LINK_ID = "cua8CdQe0yTL"          # 资源归档.dbt 的分享链接 ID
+LINK_ID = ""                      # 资源归档表格的分享链接 ID（私有源由 data/sources.json 配置，不入仓库）
 # kdocs-cli 路径自适应：优先用 PATH 里的，找不到再用各平台默认安装位置
 KDOCS_CLI = shutil.which("kdocs-cli") or (
     r"C:\Users\Administrator\.local\bin\kdocs-cli.exe" if os.name == "nt"
@@ -41,72 +41,41 @@ KDOCS_CLI = shutil.which("kdocs-cli") or (
 )
 
 # ---------------- 上游源注册表：以后新增上游就在这里登记 ----------------
-# 飞书1：cunlove.cn 资源共建共享内部文档 ·「数据表」（飞书多维表格，7900+ 条）。
-# 本机通过 lark-cli（飞书官方 CLI，用户身份已登录）分页读取；字段映射见
-# feishu_row_to_record()。注意：lark-cli 在 Windows 上是 node shim，
+# 飞书多维表格源（feishu1）：通过 lark-cli（飞书官方 CLI，用户身份已登录）分页读取；
+# 字段映射见 feishu_row_to_record()。注意：lark-cli 在 Windows 上是 node shim，
 # Python 里必须经 cmd /c 才能调起（实测直接 subprocess 找不到文件）。
-FEISHU_BASE_TOKEN = "J9zNbYo6vaWHOUsv714cMDHsnae"
-FEISHU_TABLE_ID = "tbl2QkOM4GMIIkb3"
-FEISHU_BOARD_FALLBACK = "飞书资料"    # 「资源类型」为空时落的板块（实测 6649/7953 为空）
+# 私有源凭据由 data/sources.json 提供（不入仓库），此处默认为空。
+FEISHU_BASE_TOKEN = ""
+FEISHU_TABLE_ID = ""
+FEISHU_BOARD_FALLBACK = ""    # 「资源类型」为空时落的板块
 FEISHU_PAGE_SIZE = 2000               # lark-cli record-list 单页上限
 FEISHU_MAX_PAGES = 20                 # 防死循环保护（2000×20=4 万条封顶）
 LARK_CLI = shutil.which("lark-cli") or \
     r"C:\Users\Administrator\.workbuddy\binaries\node\cli-connector-packages\lark-cli.cmd"
 
-# 金山2：网盘资源分类汇总（影视类）。这是个「分享工作台」索引页（工作台类型
-# API 读不了），里面的「资源分类」下挂着 9 个多维表格子文件，已逐个实测登记。
-# 上游已停更（状态页标注 2026/03/30 更新，留言「再见」），但数据仍可正常拉取。
-# 子文件字段统一：剧名/片名 + 链接 + 日期；阿里电影/阿里剧集各含 2~3 张分表。
-KS2_LINKS = [
-    ("国剧",     "cgAT7NoHpeb3", [1]),
-    ("欧美剧",   "ckeHjfgb6NBh", [1]),
-    ("日韩剧",   "ceg8D0MXj57R", [1]),
-    ("电影",     "curWE0ZmjGbn", [1]),
-    ("系列电影", "ct1Fr0y2tfOZ", [1]),
-    ("阿里电影", "caHx4tuWuTol", [3, 4]),
-    ("阿里剧集", "cdTngK0gN1xt", [1, 2, 3]),
-    ("纪录片",   "ckUlFaseoaTM", [1]),
-    ("豆瓣Top",  "ctqildmkZ68m", [1]),
-]
+# kdocs_links 型源（金山2 同款）：「分享工作台」索引页（工作台类型 API 读不了），
+# 其下挂着多个多维表格子文件，逐个实测登记。子文件链接清单属私有源配置，
+# 由 data/sources.json 提供（不入仓库），此处默认为空。
+# 子文件字段统一：剧名/片名 + 链接 + 日期。
+KS2_LINKS = []    # 格式：(名称, 分享链接ID, [分表ID, ...])
 
-# 金山2 细分表 → 大板块归并：同语义的细分（来源/地区差异）合成一个板块，
-# 原细分名写入标签 t，既减少雷同板块，又不丢原始分类。纪录片语义独立，保持不动。
-KS2_BOARD_MAP = {
-    "国剧": "电视剧", "欧美剧": "电视剧", "日韩剧": "电视剧", "阿里剧集": "电视剧",
-    "电影": "电影", "系列电影": "电影", "阿里电影": "电影", "豆瓣Top": "电影",
-}
+# 子表名 → 大板块归并映射：同语义的细分（来源/地区差异）合成一个板块，
+# 原细分名写入标签 t，既减少雷同板块，又不丢原始分类。由 data/sources.json 提供。
+KS2_BOARD_MAP = {}
 
-# 上游停更提示：同步完成后界面展示（数据仍照常抓，上游哪天恢复也不用改代码）
-SOURCE_STALE_NOTES = {
-    "飞书1": "上游疑似停更（更新转入收费群），本次照常抓取",
-    "金山2": "上游已停更（2026/03/30），数据仍在正常拉取",
-}
+# 上游停更提示：同步完成后界面展示（数据仍照常抓，上游哪天恢复也不用改代码）。
+# 属部署方私有配置，按需在部署时设置，仓库默认为空。
+SOURCE_STALE_NOTES = {}
 
-# 「最近更新」是知识库里另一个独立的表（每天推 10 条），不在资源归档里面。
-# 只抓资源归档会漏掉当天新增的资源，所以两个都要抓，本地合并。
-RECENT_LINK_ID = "cdbuEcbuQyvf"
-RECENT_SHEET_ID = 6               # 该表只有一张数据表「网盘资源」
+# 「最近更新」是独立于资源归档的另一张表（私有源配置：由 data/sources.json 提供，
+# 不入仓库）；只抓资源归档会漏掉当天新增的资源，所以两个都要抓，本地合并。
+RECENT_LINK_ID = ""
+RECENT_SHEET_ID = 0
 
-# 「最近更新」的分类 → 资源归档的板块名。
-# 两张表是不同人维护的，分类称呼不完全一致：「最近更新」叫「搞钱相关」，
-# 资源归档叫「赚钱相关」。影视类各归各位：电视剧/电影/动漫分别进各自板块，
-# 不合并成一个「影视动漫」，避免与独立的「动漫」板块混淆。
-# 映射不到的新分类落「其他资料」，不会丢。
-RECENT_CATEGORY_MAP = {
-    "搞钱相关": "赚钱相关",
-    "知识课程": "知识技能",
-    "AI资料": "AI相关",
-    "电视剧": "电视剧",
-    "电影": "电影",
-    "动漫": "动漫",
-    "游戏": "游戏",
-    "电子书": "电子书",
-    "备考资料": "备考资料",
-    "素材模板": "素材模板",
-    "软件插件": "素材模板",
-    "教育资源": "教育资料",
-    "有声音频": "音频节目",
-}
+# 「最近更新」的分类 → 资源归档的板块名。两张表可能由不同人维护，分类称呼不完全
+# 一致，需要映射；映射不到的新分类落 RECENT_FALLBACK_BOARD，不会丢。
+# 映射表为私有源配置，由 data/sources.json 提供（不入仓库），此处默认为空。
+RECENT_CATEGORY_MAP = {}
 RECENT_FALLBACK_BOARD = "其他资料"
 
 
@@ -129,7 +98,57 @@ COVER_DIR = os.path.join(DATA_DIR, "covers")       # 封面图本地缓存
 FULL_OK_PATH = os.path.join(DATA_DIR, "_last_full_ok")   # 上次资料归档全量成功的时间戳
 QUOTA_PATH = os.path.join(DATA_DIR, "_kdocs_quota.json")   # 当日金山接口配额用尽记录
 
+# ---- 私有源配置：data/sources.json（本机私有，绝不入仓库） ----
+# 文件为列表，每项 {"id","name","enabled",...}；id ∈ kingshan1/kingshan2/feishu1。
+# 有该文件时用它覆盖内置默认；缺失或损坏时回退内置值，同步功能不受影响。
+_PRIVATE_DISABLE = set()
 
+
+def _apply_private_sources():
+    global SHEETS, RECENT_LINK_ID, RECENT_SHEET_ID, RECENT_CATEGORY_MAP, RECENT_FALLBACK_BOARD
+    global KS2_LINKS, KS2_BOARD_MAP, FEISHU_BASE_TOKEN, FEISHU_TABLE_ID, FEISHU_BOARD_FALLBACK
+    global LINK_ID
+    try:
+        with open(os.path.join(DATA_DIR, "sources.json"), encoding="utf-8") as f:
+            cfg = json.load(f)
+    except Exception:
+        return
+    items = cfg if isinstance(cfg, list) else (cfg.get("sources") if isinstance(cfg, dict) else None)
+    if not isinstance(items, list):
+        return
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        sid = str(it.get("id") or "").strip()
+        if not sid:
+            continue
+        if it.get("enabled") is False:
+            _PRIVATE_DISABLE.add(sid)
+            continue
+        if sid == "kingshan1":
+            LINK_ID = str(it.get("archive_link_id") or LINK_ID)
+            if isinstance(it.get("sheets"), list) and it["sheets"]:
+                SHEETS = [(int(a), str(b)) for a, b in it["sheets"]]
+            rec = it.get("recent") or {}
+            RECENT_LINK_ID = str(rec.get("link_id") or RECENT_LINK_ID)
+            RECENT_SHEET_ID = int(rec.get("sheet_id") or RECENT_SHEET_ID)
+            if isinstance(it.get("recent_category_map"), dict):
+                RECENT_CATEGORY_MAP = dict(it["recent_category_map"])
+            RECENT_FALLBACK_BOARD = str(it.get("recent_fallback_board") or RECENT_FALLBACK_BOARD)
+        elif sid == "kingshan2":
+            if isinstance(it.get("links"), list) and it["links"]:
+                KS2_LINKS = [(str(a), str(b), [int(x) for x in c])
+                             for a, b, c in it["links"]]
+            if isinstance(it.get("board_map"), dict):
+                KS2_BOARD_MAP = dict(it["board_map"])
+        elif sid == "feishu1":
+            FEISHU_BASE_TOKEN = str(it.get("base_token") or FEISHU_BASE_TOKEN)
+            FEISHU_TABLE_ID = str(it.get("table_id") or FEISHU_TABLE_ID)
+            FEISHU_BOARD_FALLBACK = str(it.get("board_fallback") or FEISHU_BOARD_FALLBACK)
+
+
+# 注意：_apply_private_sources() 的调用统一放在下方所有内置默认值（含 SHEETS）
+# 定义完成之后，否则会被随后的默认值赋值覆盖（历史 bug：sources.json 的分表配置失效）。
 def _is_quota_err(e):
     """金山开放接口当日免费次数用尽（429001）/频繁限流（429002）。"""
     es = str(e)
@@ -158,20 +177,11 @@ def _quota_dead_today():
 
 QUOTA_MSG = "金山接口今日调用次数已用尽（次日 08:00 恢复）"
 
-# sheet_id : 板块名  —— 顺序即界面展示顺序
-SHEETS = [
-    (1,  "知识技能"),
-    (7,  "赚钱相关"),
-    (8,  "AI相关"),
-    (4,  "素材模板"),
-    (5,  "教育资料"),
-    (6,  "备考资料"),
-    (10, "音频节目"),
-    (3,  "电子书"),
-    (9,  "其他资料"),
-    (21, "游戏"),
-    (22, "动漫"),
-]
+# sheet_id : 板块名  —— 顺序即界面展示顺序（私有源配置：由 data/sources.json 提供，不入仓库）
+SHEETS = []
+
+# 所有内置默认值就位后，再用 data/sources.json 覆盖私有源配置
+_apply_private_sources()
 
 PAGE_SIZE = 1000     # 单页上限 1000
 MAX_PAGE = 30        # 防死循环保护
@@ -646,6 +656,9 @@ def init_db():
 
 def save_to_db(records, fetched_at):
     """全量重建入库（每次同步后调用）。DELETE + INSERT 保证和上游一致。"""
+    # 空机恢复时 data/resources.db 可能还不存在，必须先幂等建表；
+    # 否则清单和封面能恢复，SQLite 却只有空文件，查询功能无法使用。
+    init_db()
     conn = sqlite3.connect(DB_PATH)
     conn.execute("DELETE FROM resources")
     conn.executemany(
@@ -717,9 +730,11 @@ USER_EDITS_PATH = os.path.join(DATA_DIR, "user_edits.json")
 def apply_user_edits(records):
     """把界面里的手动编辑覆盖到记录上（就地修改），返回套用条数。
 
-    user_edits.json 格式：{链接: {"n":…, "b":…, "p":…, "t":…, "s":…, "cov_path":…}}。
+    user_edits.json 格式：{链接: {"n":…, "b":…, "p":…, "t":…, "s":…, "cov_path":…}}，
+    永久删除的条目记作 {链接: {"deleted": true, "at":…}}。
     界面编辑时写入该文件；每次同步在重分类/封面下载之后套用，
-    保证用户亲手改的名称/板块/标签/封面不被上游数据冲掉。
+    保证用户亲手改的名称/板块/标签/封面不被上游数据冲掉，
+    并且已删除的链接不会再被上游或电报采集抓回。
     """
     try:
         with open(USER_EDITS_PATH, "r", encoding="utf-8") as f:
@@ -728,13 +743,18 @@ def apply_user_edits(records):
         return 0
     if not isinstance(edits, dict) or not edits:
         return 0
+    deleted = {u.strip() for u, e in edits.items()
+               if isinstance(u, str) and isinstance(e, dict) and e.get("deleted")}
+    if deleted:
+        records[:] = [r for r in records
+                      if (r.get("u") or "").strip() not in deleted]
     n = 0
     for r in records:
         e = edits.get((r.get("u") or "").strip())
         if not e:
             continue
         for k, v in e.items():
-            if v is not None:
+            if v is not None and k != "deleted":
                 r[k] = v
         n += 1
     return n
@@ -918,6 +938,274 @@ def _pick(row, *names):
     return ""
 
 
+# ============================================================
+# 通用自定义源（url + format）：json_list / link_extract / rss
+# 任何公开网址按这三种通用格式之一接入即可用，无需改代码。
+# ============================================================
+GENERIC_FORMATS = ("json_list", "link_extract", "rss", "kdocs_doc")
+_BUILTIN_TYPES = ("kdocs_archive", "kdocs_links", "lark_base")
+# 网页链接提取只收网盘域名，避免把页面里的无关链接（官网/GitHub 等）全吞进来
+_PAN_HOSTS = ("quark", "pan.baidu", "alipan", "aliyundrive", "xunlei",
+              "lanzou", "123pan", "123684", "weiyun", "115.com",
+              "ctfile", "caiyun", "anxia", "yunpan")
+_URL_RE = re.compile(r"https?://[^\s\"'<>，,)）】\]（【\[]+", re.I)
+_PWD_NEAR_RE = re.compile(r"(?:提取码|访问码|密码)[:：\s=]*([A-Za-z0-9]{4,8})", re.I)
+
+
+def _generic_sources():
+    """读取 sources.json，返回启用中的通用源（有 url、格式受支持、非内置类型）。"""
+    try:
+        _p = os.path.join(DATA_DIR, "sources.json")
+        if not os.path.exists(_p):
+            return []
+        with open(_p, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        srcs = raw if isinstance(raw, list) else (raw.get("sources") or [])
+        return [s for s in srcs
+                if s.get("enabled") and s.get("url")
+                and (s.get("format") or "json_list") in GENERIC_FORMATS
+                and s.get("type") not in _BUILTIN_TYPES]
+    except Exception as e:
+        log(f"  ! 读取 sources.json 失败（通用源跳过）：{e}")
+        return []
+
+
+def _http_get_text(url, timeout=20):
+    import urllib.request
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "Mozilla/5.0 (PanVault/3.2; source fetch)"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", "replace")
+
+
+def _generic_record(name, url, pwd, board, tags, desc, date, src_name):
+    """把通用源条目规整成 records.json 的标准结构（板块留空归入源名称）。"""
+    u = str(url or "").strip()
+    n = str(name or "").strip() or "未命名资源"
+    d = str(date or "")[:10]
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", d):
+        d = datetime.now().strftime("%Y-%m-%d")
+    t = tags if isinstance(tags, str) else ";".join(
+        str(x) for x in (tags or []) if str(x).strip())
+    s = ("提取码：" + str(pwd).strip()) if pwd else str(desc or "").strip()
+    return {"b": str(board or "").strip() or src_name, "n": n, "u": u,
+            "p": platform_from_url(u), "t": t or "未分类", "d": d,
+            "s": s, "src": src_name}
+
+
+def _parse_json_list(text, src_name):
+    """JSON 列表：数组，或含 data/list/items/records/links/results 数组的对象。"""
+    data = json.loads(text)
+    if isinstance(data, dict):
+        for k in ("data", "list", "items", "records", "resources",
+                  "links", "results"):
+            v = data.get(k)
+            if isinstance(v, list):
+                data = v
+                break
+        else:
+            data = [data]
+    out = []
+    for it in data if isinstance(data, list) else []:
+        if isinstance(it, str):
+            u = it.strip()
+            if u.lower().startswith("http"):
+                out.append(_generic_record("", u, "", "", "", "", "", src_name))
+            continue
+        if not isinstance(it, dict):
+            continue
+        u = _pick(it, "url", "link", "href", "u", "share", "分享链接")
+        if not u or not str(u).strip().lower().startswith("http"):
+            continue
+        out.append(_generic_record(
+            _pick(it, "name", "title", "n", "text", "资源名称"),
+            u,
+            _pick(it, "pwd", "code", "password", "passcode", "提取码", "访问码"),
+            _pick(it, "board", "b", "group", "板块", "分类", "category"),
+            _pick(it, "tags", "tag", "labels", "标签"),
+            _pick(it, "desc", "note", "summary", "description", "简介"),
+            _pick(it, "date", "time", "updated", "publish", "更新日期"),
+            src_name))
+    return out
+
+
+def _parse_link_extract(text, src_name):
+    """网页链接提取：任意网页 → 网盘链接 + 链接旁 60 字内的提取码。"""
+    out, seen = [], set()
+    for m in _URL_RE.finditer(text):
+        u = m.group(0).rstrip(".,;，。；")
+        if not any(h in u.lower() for h in _PAN_HOSTS):
+            continue
+        if u in seen:
+            continue
+        seen.add(u)
+        tail = text[m.end(): m.end() + 60]
+        pm = _PWD_NEAR_RE.search(tail)
+        out.append(_generic_record("", u, pm.group(1) if pm else "",
+                                   "", "", "", "", src_name))
+    return out
+
+
+def _parse_rss(text, src_name):
+    """RSS/Atom：item 的 title=资源名、link=链接、description=简介、pubDate=日期。"""
+    import xml.etree.ElementTree as ET
+    root = ET.fromstring(text.encode("utf-8"))
+
+    def _local(tag):
+        return tag.rsplit("}", 1)[-1]
+
+    out = []
+    for it in root.iter():
+        if _local(it.tag) != "item":
+            continue
+        fields = {}
+        for ch in it:
+            fields.setdefault(_local(ch.tag), ch.text or "")
+        link = fields.get("link", "").strip()
+        if not link.lower().startswith("http"):
+            continue
+        desc = re.sub(r"<[^>]+>", "", fields.get("description", "")).strip()
+        d = ""
+        if fields.get("pubDate", "").strip():
+            try:
+                from email.utils import parsedate_to_datetime
+                d = parsedate_to_datetime(fields["pubDate"].strip()).strftime("%Y-%m-%d")
+            except Exception:
+                d = ""
+        out.append(_generic_record(fields.get("title", "").strip(), link,
+                                   "", "", "", desc, d, src_name))
+    return out
+
+
+def _kdocs_link_id(url):
+    """从共享链接提取文档 id：https://kdocs.cn/l/cExample12ab → cExample12ab"""
+    m = re.search(r"/l/([0-9A-Za-z]+)", str(url or ""))
+    return m.group(1) if m else ""
+
+
+def _normalize_kdocs_rows(rows, board, src_name):
+    """把表格原始行映射成标准记录（字段名按常见别名识别，缺什么留空）。"""
+    out = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        f = r.get("fields") if isinstance(r.get("fields"), dict) else r
+        u = str(_pick(f, "链接", "网盘链接", "分享链接", "url", "link") or "").strip()
+        nm = str(_pick(f, "名称", "资源名称", "标题", "name", "title") or "").strip()
+        if not u and not nm:
+            continue
+        out.append({
+            "b": board, "n": nm, "u": u,
+            "p": str(_pick(f, "网盘", "网盘平台", "平台", "platform") or "").strip()
+                 or platform_from_url(u),
+            "t": str(_pick(f, "标签", "tags") or "").strip() or "未分类",
+            "d": datetime.now().strftime("%Y-%m-%d"),
+            "s": str(_pick(f, "提取码", "访问码", "密码", "简介", "说明") or "").strip(),
+            "src": src_name,
+        })
+    return out
+
+
+def _kdocs_discover_sheets(link_id):
+    """dbsheet get-schema 自动发现分表（1 次只读调用）。返回 [(sid, name)] 或 []。"""
+    try:
+        rc, out_raw, err_raw = run_cli(
+            ["dbsheet", "get-schema",
+             "--args", json.dumps({"link_id": link_id}, ensure_ascii=False)],
+            timeout=60)
+        obj = json.loads((out_raw or "").strip())
+        d = obj.get("data") if isinstance(obj, dict) else None
+        src = d if isinstance(d, dict) else (obj or {})
+        for key in ("sheets", "tables", "sheets_info", "sheet_list"):
+            v = src.get(key)
+            if isinstance(v, list) and v:
+                out = []
+                for it in v:
+                    if isinstance(it, dict):
+                        sid = it.get("sheet_id") or it.get("id") or it.get("sid")
+                        nm = it.get("name") or it.get("title") or it.get("sheet_name")
+                        if sid is not None:
+                            out.append((int(sid), str(nm or sid)))
+                if out:
+                    return out
+    except Exception as e:
+        log(f"  ! [表格源] 自动发现分表失败（请手动填分表ID|名称）：{e}")
+    return []
+
+
+def _fetch_kdocs_doc_source(s, prev_records):
+    """在线表格源（kdocs_doc）：共享链接 + 分表配置 → 逐分表抓取。
+
+    复用内置引擎的 fetch_sheet（支持传入 link_id），字段自动映射；
+    单分表失败只跳过该表，配额耗尽立即停（记账，明日恢复）。
+    """
+    name = str(s.get("name") or s.get("id") or "表格源").strip()
+    link_id = _kdocs_link_id(s.get("url"))
+    if not link_id:
+        raise RuntimeError("网址需为 kdocs.cn/l/xxxx 形式的表格共享链接")
+    sheets = []
+    for it in (s.get("sheets") or []):
+        if isinstance(it, (list, tuple)) and len(it) >= 2:
+            sheets.append((int(it[0]), str(it[1])))
+        elif isinstance(it, dict) and it.get("id") is not None:
+            sheets.append((int(it["id"]), str(it.get("name") or it["id"])))
+    if not sheets:
+        sheets = _kdocs_discover_sheets(link_id)     # 留空 = 自动发现（1 次只读调用）
+    if not sheets:
+        raise RuntimeError("未能发现分表：请在源设置里填写「分表ID|名称」")
+    items = []
+    for i, (sid, bname) in enumerate(sheets, 1):
+        try:
+            if i > 1:
+                time.sleep(SHEET_GAP_SEC)
+            rows = fetch_sheet(sid, bname, link_id=link_id)
+            got = _normalize_kdocs_rows(rows, bname, name)
+            log(f"  [表格源] {name} · {bname}：{len(got)} 条", force=True)
+            items.extend(got)
+        except Exception as e:
+            if _is_quota_err(e):
+                _mark_quota_dead()
+                log(f"    ⏸ {QUOTA_MSG}，表格源剩余分表停止（沿用已抓部分）", force=True)
+                break
+            log(f"  ✗ [表格源] {name} · {bname} 抓取失败（跳过该表）：{e}", force=True)
+    return items
+
+
+def _fetch_generic_source(s, prev_records):
+    """抓取单个通用源；失败/为空时沿用该源上次数据，绝不丢库。"""
+    name = str(s.get("name") or s.get("id") or "自定义源").strip()
+    fmt = s.get("format") or "json_list"
+    old = [r for r in prev_records if r.get("src") == name]
+    try:
+        if fmt == "kdocs_doc":
+            items = _fetch_kdocs_doc_source(s, prev_records)
+        else:
+            text = _http_get_text(s["url"])
+            if fmt == "rss":
+                items = _parse_rss(text, name)
+            elif fmt == "link_extract":
+                items = _parse_link_extract(text, name)
+            else:
+                items = _parse_json_list(text, name)
+        if items:
+            log(f"  [通用源] {name}（{fmt}）：抓到 {len(items)} 条", force=True)
+            return items, {"ok": True, "fresh": True, "count": len(items),
+                           "detail": f"{fmt} 抓取成功"}
+        if old:
+            log(f"  [通用源] {name}：本次 0 条，沿用上次 {len(old)} 条", force=True)
+            return old, {"ok": True, "fresh": False, "count": len(old),
+                         "detail": "0 条，沿用上次数据"}
+        return [], {"ok": False, "fresh": False, "count": 0,
+                    "detail": "0 条", "error": "未解析到任何记录"}
+    except Exception as e:
+        log(f"  ✗ [通用源] {name} 抓取失败（沿用上次 {len(old)} 条）：{e}", force=True)
+        if old:
+            return old, {"ok": True, "fresh": False, "count": len(old),
+                         "detail": "抓取失败，沿用上次数据", "error": str(e)[:120]}
+        return [], {"ok": False, "fresh": False, "count": 0,
+                    "detail": "抓取失败", "error": str(e)[:120]}
+
+
 def fetch_kingshan2():
     """金山2：影视类 9 个多维表格子文件（复用金山1 的 call_cli 翻页逻辑）。"""
     all_recs = []
@@ -1012,6 +1300,10 @@ def main(src="all"):
 
 
 def _run(t0, src="all"):
+    if (_PRIVATE_DISABLE >= {"kingshan1", "kingshan2", "feishu1"}
+            and not _generic_sources()):
+        write_status("no_source", "所有上游源均未启用：请在后台设置页（/settings.html）启用后重试")
+        return 0
     """实际抓取流程（已持有锁）。每个源独立容错：失败的源沿用上次数据，
     成功的源正常更新，绝不因为一个上游挂掉而丢另一个源的数据。"""
     # 金山1/金山2/recent 凭证检查（飞书走 lark-cli 自己的登录态，失败按源报错）
@@ -1054,7 +1346,8 @@ def _run(t0, src="all"):
     # 今天已确认过用尽 → 本轮直接全部沿用，一个请求都不发；
     # 没确认过 → 先发一个最小请求探一下，配额不够几秒内结束，不空跑几分钟。
     quota_dead = False
-    if src in ("all", "kingshan1", "kingshan2", "recent"):
+    if src in ("all", "kingshan1", "kingshan2", "recent") and (
+            "kingshan1" not in _PRIVATE_DISABLE or "kingshan2" not in _PRIVATE_DISABLE):
         if _quota_dead_today():
             quota_dead = True
             log(f"  ⏸ 今天已确认{QUOTA_MSG}，本轮直接沿用上次数据（预检跳过）", force=True)
@@ -1071,7 +1364,7 @@ def _run(t0, src="all"):
     # ================= 源 1：金山1（资源归档 + 最近更新） =================
     archive = None        # None = 本轮没跑成，合并时沿用上次数据
     recent = None
-    if src in ("all", "kingshan1"):
+    if src in ("all", "kingshan1") and "kingshan1" not in _PRIVATE_DISABLE:
         records = []          # 扁平记录，供界面用
         failed = []
         reused = []
@@ -1216,7 +1509,7 @@ def _run(t0, src="all"):
 
     # ================= 源 2：飞书1（cunlove 共建 · 数据表） =================
     feishu = None
-    if src in ("all", "feishu1"):
+    if src in ("all", "feishu1") and "feishu1" not in _PRIVATE_DISABLE:
         try:
             feishu = fetch_feishu_all()
         except Exception as e:
@@ -1248,7 +1541,7 @@ def _run(t0, src="all"):
             "ok": False, "fresh": False, "count": len(ks2),
             "detail": f"{QUOTA_MSG}，沿用上次数据", "error": QUOTA_MSG,
         }
-    elif src in ("all", "kingshan2"):
+    elif src in ("all", "kingshan2") and "kingshan2" not in _PRIVATE_DISABLE:
         try:
             ks2 = fetch_kingshan2()
         except Exception as e:
@@ -1295,11 +1588,23 @@ def _run(t0, src="all"):
             log(f"  ! [电报1] 采集结果读取失败（沿用上次 {len(prev_tg)} 条）：{e}", force=True)
             tg = prev_tg
 
+    # ---- 通用自定义源（url + format）：json_list / link_extract / rss ----
+    # 只在「一键同步全部」或明确指定该源 id 时抓取；失败自动沿用上次数据。
+    gen_all = []
+    if src == "all":
+        _want_gen = _generic_sources()
+    else:
+        _want_gen = [s for s in _generic_sources() if s.get("id") == src]
+    for _gs in _want_gen:
+        _gitems, _gstat = _fetch_generic_source(_gs, prev)
+        source_stat[str(_gs.get("name") or _gs.get("id") or "自定义源").strip()] = _gstat
+        gen_all.extend(_gitems)
+
     # 手动添加放最前：用户亲手加的条目优先级最高，同链接的上游数据不会顶掉它
     # （添加时已查重，正常不会重复；上游后来补发同链接时保用户编辑意图）。
     archived_count = len(archive)
     records, dup_count = merge_multi(
-        [prev_manual, recent, history, archive, ks2, feishu, tg])
+        [prev_manual, recent, history, archive, ks2, feishu, tg, gen_all])
     if records:
         detail = (f"金山归档 {archived_count} + 金山最近更新 {len(recent)}"
                   f" + 飞书1 {len(feishu)} + 金山2 {len(ks2)}")
@@ -1307,6 +1612,8 @@ def _run(t0, src="all"):
             detail += f" + 手动添加 {len(prev_manual)}（保留）"
         if len(tg):
             detail += f" + 电报1 {len(tg)}"
+        if len(gen_all):
+            detail += f" + 通用源 {len(gen_all)}"
         if dup_count:
             detail += f"，链接重复剔除 {dup_count} 条"
         log(f"  → 合并：{detail} = {len(records)} 条", force=True)

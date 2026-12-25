@@ -33,3 +33,12 @@ nas_token.txt
 # 本地备份与调试日志，绝不进仓库
 data/_backup_*/
 data/*.log
+
+# 本地工作备份目录（不进仓库）
+.workbuddy_backup_*/
+
+# Kdocs 配额记账（本地）
+data/_kdocs_quota.json
+
+# 私有源配置（含真实链接ID/凭据），绝不入仓库
+data/sources.json

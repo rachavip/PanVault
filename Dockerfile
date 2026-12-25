@@ -18,13 +18,18 @@ RUN wget -q https://wpsai.wpscdn.cn/skillhub/pro/v2.6.13/releases/kdocs-cli-2.6.
     && kdocs-cli version
 
 # ---- 复制程序代码（数据目录不复制，由 compose 卷挂载，首次启动自动拉取）----
-COPY fetch.py serve.py index.html logo.png version.json /app/
+COPY fetch.py serve.py index.html settings.html logo.png version.json /app/
 COPY smart_classify.py tg_fetch.py /app/
 COPY entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh
 
 # 数据目录：挂载卷后首次启动时 entrypoint 自动 fetch
 RUN mkdir -p /app/data/covers
+
+# 运行环境标识与默认端口：Docker 版固定 8765（8765:8765 端口映射）；
+# serve.py 据此把标签页标题渲染为「盘仓 · 本地网盘链接管理（Docker版）」
+ENV APP_EDITION=docker \
+    PORT=8765
 
 EXPOSE 8765
 
