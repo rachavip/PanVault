@@ -40,3 +40,8 @@ nas_token.txt
 # 本地备份与调试日志，绝不进仓库
 data/_backup_*/
 data/*.log
+
+# 开发临时备份与手工副本，绝不进仓库
+*.bak
+index - 副本.html
+data/cloud_backup_state.json

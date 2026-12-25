@@ -27,6 +27,7 @@ import threading
 import time
 import urllib.request
 import webbrowser
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, parse_qs
 
 # ---- 抓取子进程：必须用 python.exe + CREATE_NO_WINDOW + 隔离 stdio ----
@@ -495,6 +496,8 @@ def add_manual_record(d):
             if (r.get("u") or "").strip() == u:
                 return {"ok": False,
                         "message": f"该链接已存在（「{(r.get('n') or '')[:40]}」），不重复添加"}
+        if u in _deleted_urls():
+            return {"ok": False, "message": "该链接已被永久删除（在屏蔽列表中），不能重新添加"}
         records.append(rec)
 
         # 原子写 records.json
@@ -673,6 +676,84 @@ def api_edit_record(d):
     return {"ok": True, "record": rec, "message": f"已保存修改（同步不覆盖）"}
 
 
+def api_delete_record(d):
+    """永久删除一条资源并加入屏蔽列表，防止上游同步 / 电报采集 / 导入还原时复活。
+
+    删除同时落盘三处：records.json、SQLite、user_edits.json（{"deleted": true}）。
+    fetch.py 每次同步套用覆盖层时会按 deleted 标记剔除记录；其它写入路径
+    （手动添加 / Excel 导入 / 云端恢复）在合并前也会过滤屏蔽列表。
+    """
+    u = (d.get("u") or "").strip()
+    if not u:
+        return {"ok": False, "message": "缺少链接"}
+    import sqlite3
+    import fetch as _fetch
+
+    with _add_lock:
+        if _sync["running"]:
+            return {"ok": False, "message": "上游同步进行中，请等同步完成后再删除"}
+        records = _read_json(RECORDS_PATH) or []
+        kept = [r for r in records if (r.get("u") or "").strip() != u]
+        removed = len(records) - len(kept)
+        if not removed:
+            return {"ok": False, "message": "没有找到该资源（可能已被删除）"}
+
+        # 原子写 records.json
+        tmp = RECORDS_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(kept, f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, RECORDS_PATH)
+
+        # SQLite 删除该行
+        try:
+            conn = sqlite3.connect(_fetch.DB_PATH)
+            conn.execute("DELETE FROM resources WHERE url=?", (u,))
+            conn.commit()
+            conn.close()
+        except Exception as e:
+            _slog(f"delete-record 数据库删除失败：{e}")
+
+        # 永久屏蔽列表写入 user_edits.json 覆盖层
+        try:
+            edits = _read_json(USER_EDITS_PATH) or {}
+            if not isinstance(edits, dict):
+                edits = {}
+            edits[u] = {"deleted": True, "at": time.strftime("%Y-%m-%d %H:%M:%S")}
+            etmp = USER_EDITS_PATH + ".tmp"
+            with open(etmp, "w", encoding="utf-8") as f:
+                json.dump(edits, f, ensure_ascii=False, indent=1)
+            os.replace(etmp, USER_EDITS_PATH)
+        except Exception as e:
+            _slog(f"delete-record 屏蔽列表写入失败：{e}")
+
+        # meta 统计重算
+        try:
+            from collections import Counter
+            meta_p = os.path.join(DATA_DIR, "meta.json")
+            meta = _read_json(meta_p) or {}
+            cnt = Counter(r.get("b") or "未分类" for r in kept)
+            meta["total"] = len(kept)
+            meta["boards"] = [{"name": n, "count": c} for n, c in cnt.most_common()]
+            tc = Counter()
+            for r in kept:
+                parts = [x.strip() for x in (r.get("t") or "").replace("；", ";")
+                         .replace("，", ";").replace("、", ";").split(";") if x.strip()]
+                if not parts:
+                    tc["未分类"] += 1
+                for x in parts:
+                    tc[x] += 1
+            meta["tags"] = dict(tc.most_common(80))
+            mtmp = meta_p + ".tmp"
+            with open(mtmp, "w", encoding="utf-8") as f:
+                json.dump(meta, f, ensure_ascii=False, separators=(",", ":"))
+            os.replace(mtmp, meta_p)
+        except Exception as e:
+            _slog(f"delete-record meta 更新失败：{e}")
+
+    _slog(f"永久删除：{u[:120]}")
+    return {"ok": True, "u": u, "message": "已永久删除该资源，同步上游也不会再抓回"}
+
+
 def api_import_xlsx(d):
     """导入之前导出的备份，还原/合并进盘仓。
 
@@ -806,10 +887,14 @@ def api_import_xlsx(d):
         if _fetch_lock_busy():
             return {"ok": False, "message": "抓取任务运行中，请稍后再试"}
         records = _read_json(RECORDS_PATH) or []
+        blocked = _deleted_urls()
         have = {(r.get("u") or "").strip() for r in records}
         rec_by_url = {(r.get("u") or "").strip(): r for r in records}
         added, skipped, cov_patched = 0, 0, 0
         for r in imported:
+            if r["u"] in blocked:
+                skipped += 1
+                continue
             if r["u"] in have:
                 skipped += 1
                 # 已存在的记录也要补挂封面：上游同步可能因配额用尽跳过封面下载，
@@ -898,6 +983,48 @@ R2_EDITS = "user_edits.json"
 R2_MANIFEST = "manifest.json"
 R2_COVER_PREFIX = "covers/"
 R2_CONFIG_PATH = os.path.join(DATA_DIR, "cloud_backup.json")
+# 每次备份成功的时间记录（仅本地，用于页面显示“上次备份”；不参与上传，也不对外公开）。
+R2_STATE_PATH = os.path.join(DATA_DIR, "cloud_backup_state.json")
+_R2_BACKUP_LOCK = threading.Lock()
+
+
+def _r2_state():
+    """读本地备份记录；文件不存在或损坏时返回空字典。"""
+    st = _read_json(R2_STATE_PATH)
+    return st if isinstance(st, dict) else {}
+
+
+def _r2_state_save(**fields):
+    """记录最近一次成功备份的时间与数量。原子写入，失败只记日志不影响备份结果。"""
+    st = _r2_state()
+    st.update(fields)
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        tmp = R2_STATE_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(st, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, R2_STATE_PATH)
+    except Exception as e:
+        _slog(f"备份时间记录写入失败：{e!r}")
+    return st
+
+
+def _r2_last_backup(remote=None):
+    """上次成功备份时间：优先本地记录（不依赖网络），没有时退回云端清单时间。"""
+    st = _r2_state()
+    if st.get("last_success_at"):
+        return {"at": st.get("last_success_at"),
+                "count": st.get("last_count"),
+                "covers": st.get("last_covers"),
+                "runs": st.get("total_runs"),
+                "source": "local"}
+    if isinstance(remote, dict) and remote.get("exported_at"):
+        return {"at": remote.get("exported_at"),
+                "count": remote.get("count"),
+                "covers": remote.get("covers"),
+                "runs": None,
+                "source": "cloud"}
+    return None
 
 
 def _r2_config():
@@ -1047,6 +1174,7 @@ def api_r2_status(d):
                   "mtime": _mtime(RECORDS_PATH)},
         "remote": remote,
         "remote_error": remote_error,
+        "last_backup": _r2_last_backup(remote),
         # 仅用于页面展示备份去向，不包含任何密钥。
         "destination": {"endpoint": cfg["endpoint"], "bucket": cfg["bucket"],
                         "prefix": cfg["prefix"]},
@@ -1054,12 +1182,24 @@ def api_r2_status(d):
 
 
 def api_r2_backup(d):
-    """备份清单 + 封面 + 编辑层；封面按内容增量上传，相同文件不重传。"""
+    """备份清单 + 封面 + 编辑层；封面按内容增量上传，相同文件不重传。
+
+    每点一次就完整跑一次；上一次还没结束就直接拒绝，避免两次上传互相覆盖。
+    """
     cfg, missing = _r2_config()
     if missing:
         return {"ok": False, "configured": False,
                 "message": "云端备份未配置：请检查 data/cloud_backup.json，缺少 " + "、".join(missing)}
+    if not _R2_BACKUP_LOCK.acquire(blocking=False):
+        return {"ok": False, "configured": True,
+                "message": "上一次云端备份还在进行中，请等它完成后再点"}
+    try:
+        return _r2_backup_run(cfg)
+    finally:
+        _R2_BACKUP_LOCK.release()
 
+
+def _r2_backup_run(cfg):
     records = _read_json(RECORDS_PATH) or []
     edits = _read_json(USER_EDITS_PATH) or {}
     if not isinstance(edits, dict):
@@ -1129,6 +1269,15 @@ def api_r2_backup(d):
 
     _slog(f"R2 备份完成：清单 {len(records)}，新传封面 {uploaded}，"
           f"相同跳过 {unchanged}，清理旧封面 {pruned}，编辑 {len(edits)}")
+    # 记录本次成功时间，页面据此显示“上次备份”，不依赖再次联网查询云端。
+    prev_runs = _r2_state().get("total_runs") or 0
+    _r2_state_save(last_success_at=manifest["exported_at"],
+                   last_ts=manifest["local_ts"],
+                   last_count=len(records),
+                   last_covers=len(local_covers),
+                   last_uploaded=uploaded,
+                   last_unchanged=unchanged,
+                   total_runs=prev_runs + 1)
     msg = (f"✓ 已备份到云端：清单 {len(records)} 条，"
            f"新传封面 {uploaded} 张，相同封面跳过 {unchanged} 张")
     if pruned:
@@ -1136,7 +1285,8 @@ def api_r2_backup(d):
     return {"ok": True, "configured": True, "count": len(records),
             "covers": uploaded, "unchanged": unchanged, "pruned": pruned,
             "edits": len(edits), "total_covers": len(local_covers),
-            "exported_at": manifest["exported_at"], "message": msg}
+            "exported_at": manifest["exported_at"], "message": msg,
+            "last_backup": _r2_last_backup()}
 
 
 def api_r2_restore(d):
@@ -1215,8 +1365,12 @@ def api_r2_restore(d):
                 except Exception:
                     continue
 
+        blocked = _deleted_urls()
         for r in remote_records:
             u = (r.get("u") or "").strip()
+            if u in blocked:
+                skipped += 1
+                continue
             if not u:
                 key = json.dumps(r, ensure_ascii=False, sort_keys=True,
                                  separators=(",", ":"))
@@ -1384,6 +1538,15 @@ def api_check_link(d):
 
 TG_CFG_PATH = os.path.join(DATA_DIR, "tg_config.json")
 USER_EDITS_PATH = os.path.join(DATA_DIR, "user_edits.json")   # 界面手动编辑覆盖层
+
+
+def _deleted_urls():
+    """永久删除（屏蔽）的链接集合：由编辑弹窗写入 user_edits.json 的 deleted 标记。"""
+    edits = _read_json(USER_EDITS_PATH) or {}
+    if not isinstance(edits, dict):
+        return set()
+    return {u.strip() for u, e in edits.items()
+            if isinstance(u, str) and isinstance(e, dict) and e.get("deleted")}
 TG_SESS_PATH = os.path.join(DATA_DIR, "tg_session")
 TG_OUT_PATH = os.path.join(DATA_DIR, "tg_links.json")
 
@@ -1671,13 +1834,22 @@ def api_tg(d):
         return {"ok": False, "message": f"未知 action：{act}", **_tg_status_view()}
 
 
-# ---- 内置定时抓取：服务开着就自动更新（不再依赖单独的后台调度进程） ----
-AUTO_INTERVAL_HOURS = 24     # 抓取间隔（小时）：每天最多自动同步一次
-AUTO_FIRST_DELAY_MIN = 2     # 启动后首次抓取延迟（分钟）
-AUTO_DAILY_SRC = "recent"    # 每天自动只拉「最近更新」（1~2 个请求，配额最省）
-AUTO_FULL_INTERVAL_DAYS = 7  # 每 7 天自动刷一次资料归档（金山1 全量，含最近更新）
-AUTO_LAST_PATH = os.path.join(DATA_DIR, "_last_auto_sync")   # 上次自动同步时间戳（跨重启）
-AUTO_FULL_PATH = os.path.join(DATA_DIR, "_last_full_ok")     # 上次资料归档全量成功（fetch.py 记账）
+# ---- 内置定时任务：东八区（Asia/Shanghai）凌晨 03:00~04:00 静默执行 ----
+# 启动时不联网、不抓取、不备份；每天仅在固定窗口执行，避免打开页面时抢占网络与配额。
+AUTO_TZ = timezone(timedelta(hours=8))      # 东八区固定偏移（无需容器安装 tzdata）
+AUTO_SYNC_HHMM = (3, 0)                     # 每天 03:00 自动同步上游
+AUTO_BACKUP_HHMM = (3, 40)                  # 每天 03:40 自动备份到云端（只备份，绝不自动恢复）
+AUTO_INTERVAL_HOURS = 24                    # 自动同步最小间隔（跨重启防重复）
+AUTO_DAILY_SRC = "recent"                   # 每天自动只拉「最近更新」（1~2 个请求，配额最省）
+AUTO_FULL_INTERVAL_DAYS = 7                 # 每 7 天自动刷一次资料归档（金山1 全量，含最近更新）
+AUTO_LAST_PATH = os.path.join(DATA_DIR, "_last_auto_sync")     # 上次自动同步时间戳
+AUTO_FULL_PATH = os.path.join(DATA_DIR, "_last_full_ok")       # 上次资料归档全量成功（fetch.py 记账）
+AUTO_BACKUP_DAY_PATH = os.path.join(DATA_DIR, "_last_auto_backup")  # 上次自动备份日期（东八区 YYYY-MM-DD）
+
+
+def _cst_now():
+    """当前东八区时间。"""
+    return datetime.now(AUTO_TZ)
 
 
 def _read_ts(path):
@@ -1707,43 +1879,96 @@ def _write_last_auto():
         pass
 
 
-def auto_loop():
-    """定时抓取线程。每天最多自动同步一次；手动点「同步上游」随时可用、不受影响。
+def _read_auto_backup_day():
+    try:
+        with open(AUTO_BACKUP_DAY_PATH) as f:
+            return f.read().strip()
+    except Exception:
+        return ""
 
-    省配额策略（按各上游实际更新频率分配）：
-    - 日常（每天）：只拉「最近更新」一张表（1~2 个请求）——唯一还在活跃更新的源
-    - 每 7 天：自动刷一次资料归档（金山1 全量，含最近更新）
-    - 金山2/飞书1 已停更，自动任务不再拉取（数据沿用上次，手动按钮仍可用）
+
+def _write_auto_backup_day(day):
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(AUTO_BACKUP_DAY_PATH, "w") as f:
+            f.write(day)
+    except Exception:
+        pass
+
+
+def _auto_sync_once():
+    """03:00 窗口：仅拉活跃的最近更新，每 7 天刷一次金山1 归档。"""
+    if time.time() - _read_last_auto() < AUTO_INTERVAL_HOURS * 3600:
+        _slog("定时抓取跳过：24 小时内已自动同步过")
+        return
+    with _sync_lock:
+        busy = _sync["running"]
+    if busy:
+        _slog("定时抓取跳过：已有同步在跑")
+        return
+    full_days = (time.time() - _read_ts(AUTO_FULL_PATH)) / 86400
+    full_due = full_days >= AUTO_FULL_INTERVAL_DAYS
+    src = "kingshan1" if full_due else AUTO_DAILY_SRC
+    mode_txt = (f"资料归档全量（距上次 {full_days:.0f} 天）"
+                if full_due else "轻量模式（仅最近更新）")
+    _slog(f"定时抓取开始：{mode_txt}")
+    _write_last_auto()   # 先记账再跑，卡死/重启也不会重复
+    try:
+        r = start_sync(src)
+        if r == "quota":
+            _slog("定时抓取跳过：金山接口今日配额已用尽")
+        elif r == "busy":
+            _slog("定时抓取跳过：已有同步在跑")
+    except Exception as e:
+        _slog(f"定时抓取启动失败 {e!r}")
+
+
+def _auto_backup_once():
+    """03:40 窗口：静默备份到已配置的云端；绝不自动从云端恢复。"""
+    day = _cst_now().strftime("%Y-%m-%d")
+    if _read_auto_backup_day() == day:
+        return
+    cfg, missing = _r2_config()
+    if missing:
+        _slog("定时云端备份跳过：data/cloud_backup.json 未配置或未填全 " + "、".join(missing))
+        return
+    _write_auto_backup_day(day)
+    try:
+        res = api_r2_backup({})
+        _slog(("定时云端备份完成：" if res.get("ok") else "定时云端备份失败：")
+              + (res.get("message") or ""))
+    except Exception as e:
+        _slog(f"定时云端备份异常 {e!r}")
+
+
+def auto_loop():
+    """定时线程：东八区每天 03:00 同步上游、03:40 备份到云端，其余时间静默等待。
+
+    启动时绝不联网抓取/备份，页面秒开；手动同步与手动恢复随时可用、不受影响。
     """
-    _slog(f"定时抓取已启动：每天一次轻量同步（仅最近更新），"
-          f"每 {AUTO_FULL_INTERVAL_DAYS} 天自动刷资料归档；"
-          f"首次 {AUTO_FIRST_DELAY_MIN} 分钟后")
-    time.sleep(AUTO_FIRST_DELAY_MIN * 60)
+    _slog("定时任务已启动（东八区）：每天 03:00 自动同步上游（仅最近更新，"
+          f"每 {AUTO_FULL_INTERVAL_DAYS} 天刷一次金山1归档），03:40 自动备份到云端；"
+          "启动时不联网，绝不自动从云端恢复")
     while True:
-        # 距上次自动同步不足一个周期（如中途重启过服务）→ 本轮跳过
-        if time.time() - _read_last_auto() >= AUTO_INTERVAL_HOURS * 3600:
-            # 已有同步在跑（用户手点）就跳过本轮，绝不和手动同步抢锁
-            with _sync_lock:
-                busy = _sync["running"]
-            if not busy:
-                full_days = (time.time() - _read_ts(AUTO_FULL_PATH)) / 86400
-                full_due = full_days >= AUTO_FULL_INTERVAL_DAYS
-                src = "kingshan1" if full_due else AUTO_DAILY_SRC
-                mode_txt = (f"资料归档全量（距上次 {full_days:.0f} 天）"
-                            if full_due else "轻量模式（仅最近更新）")
-                _slog(f"定时抓取开始：{mode_txt}")
-                _write_last_auto()   # 先记账再跑，卡死/重启也不会重复
-                try:
-                    r = start_sync(src)
-                    if r == "quota":
-                        _slog("定时抓取跳过：金山接口今日配额已用尽")
-                    elif r == "busy":
-                        _slog("定时抓取跳过：已有同步在跑")
-                except Exception as e:
-                    _slog(f"定时抓取启动失败 {e!r}")
-        # 每小时醒来查一次（而不是睡满 24h）：跨重启记账的时间戳可能
-        # 落在检查周期中间，睡满一天会错过到期点、实际间隔变成两天
-        time.sleep(3600)
+        now = _cst_now()
+        sh, sm = AUTO_SYNC_HHMM
+        bh, bm = AUTO_BACKUP_HHMM
+        sync_at = now.replace(hour=sh, minute=sm, second=0, microsecond=0)
+        if sync_at <= now:
+            sync_at += timedelta(days=1)
+        backup_at = now.replace(hour=bh, minute=bm, second=0, microsecond=0)
+        if backup_at <= now:
+            backup_at += timedelta(days=1)
+        wait = min((sync_at - now).total_seconds(), (backup_at - now).total_seconds())
+        time.sleep(wait + 1)   # 越过整点 1 秒，避免边界抖动
+        now = _cst_now()
+        if sh <= now.hour < bh or (now.hour == bh and now.minute < bm):
+            _auto_sync_once()
+            # 同步若耗时跨过 03:40，则紧接着完成当日备份
+            if _cst_now().hour >= bh and _cst_now().minute >= bm:
+                _auto_backup_once()
+        elif bh <= now.hour < 4:
+            _auto_backup_once()
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -1859,7 +2084,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         /api/import-xlsx → 导入「下载 Excel」导出的完整清单，还原/合并进盘仓"""
         path = self.path.split("?")[0].rstrip("/")
         if path not in ("/api/classify", "/api/manual-add", "/api/tg",
-                        "/api/edit-record", "/api/import-xlsx", "/api/check-link",
+                        "/api/edit-record", "/api/delete-record",
+                        "/api/import-xlsx", "/api/check-link",
                         "/api/r2-backup", "/api/r2-restore"):
             self.send_error(404, "not found")
             return
@@ -1877,6 +2103,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.send_json(api_tg(body))
         elif path == "/api/edit-record":
             self.send_json(api_edit_record(body))
+        elif path == "/api/delete-record":
+            self.send_json(api_delete_record(body))
         elif path == "/api/import-xlsx":
             self.send_json(api_import_xlsx(body))
         elif path == "/api/check-link":
@@ -2116,8 +2344,9 @@ def main():
         os.environ.get("AUTO_SYNC", "").strip().lower()
         in ("off", "0", "false", "no", "disabled"))
     if _auto_off:
-        print("自动同步：已关闭（AUTO_SYNC=off），数据更新请手动点「同步上游」或导入还原")
+        print("定时任务：已关闭（AUTO_SYNC=off），数据更新与云端备份请手动触发")
     else:
+        print("定时任务：东八区每天 03:00 自动同步上游、03:40 自动备份到云端（启动时不联网，绝不自动恢复）")
         threading.Thread(target=auto_loop, daemon=True).start()
 
     try:

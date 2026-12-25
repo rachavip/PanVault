@@ -10,5 +10,6 @@ services:
       - ./data:/app/data
       - ./data/kdocs:/root/.kdocs-cli
     environment:
+      - TZ=Asia/Shanghai
       - AUTO_SYNC=on
     restart: unless-stopped

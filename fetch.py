@@ -720,9 +720,11 @@ USER_EDITS_PATH = os.path.join(DATA_DIR, "user_edits.json")
 def apply_user_edits(records):
     """把界面里的手动编辑覆盖到记录上（就地修改），返回套用条数。
 
-    user_edits.json 格式：{链接: {"n":…, "b":…, "p":…, "t":…, "s":…, "cov_path":…}}。
+    user_edits.json 格式：{链接: {"n":…, "b":…, "p":…, "t":…, "s":…, "cov_path":…}}，
+    永久删除的条目记作 {链接: {"deleted": true, "at":…}}。
     界面编辑时写入该文件；每次同步在重分类/封面下载之后套用，
-    保证用户亲手改的名称/板块/标签/封面不被上游数据冲掉。
+    保证用户亲手改的名称/板块/标签/封面不被上游数据冲掉，
+    并且已删除的链接不会再被上游或电报采集抓回。
     """
     try:
         with open(USER_EDITS_PATH, "r", encoding="utf-8") as f:
@@ -731,13 +733,18 @@ def apply_user_edits(records):
         return 0
     if not isinstance(edits, dict) or not edits:
         return 0
+    deleted = {u.strip() for u, e in edits.items()
+               if isinstance(u, str) and isinstance(e, dict) and e.get("deleted")}
+    if deleted:
+        records[:] = [r for r in records
+                      if (r.get("u") or "").strip() not in deleted]
     n = 0
     for r in records:
         e = edits.get((r.get("u") or "").strip())
         if not e:
             continue
         for k, v in e.items():
-            if v is not None:
+            if v is not None and k != "deleted":
                 r[k] = v
         n += 1
     return n

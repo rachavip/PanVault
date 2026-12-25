@@ -43,6 +43,7 @@ RUN chmod +x /app/entrypoint.sh \
     && mkdir -p /app/data/covers
 
 ENV PYTHONPATH=/usr/local/lib/python3.12/site-packages
+ENV TZ=Asia/Shanghai
 
 EXPOSE 8765
 ENTRYPOINT ["/app/entrypoint.sh"]
